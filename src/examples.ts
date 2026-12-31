@@ -108,7 +108,8 @@ const checkQml = async (examples: readonly Located[], folder: string, { root, co
   writeFileSync(join(testFolder, "tst_examples.qml"), TEST.replace("FILES", JSON.stringify(tests)));
 
   const imports = standIns ? ["-import", join(root, standIns)] : [];
-  const run = Bun.spawn([...findRunner(), ...imports, "-input", testFolder], { cwd: root, env: { ...process.env, QT_QPA_PLATFORM: "offscreen" }, stdio: ["ignore", "pipe", "pipe"] });
+  // The offscreen platform has no OpenGL on a Linux computer without a display.
+  const run = Bun.spawn([...findRunner(), ...imports, "-input", testFolder], { cwd: root, env: { ...process.env, QT_QPA_PLATFORM: "offscreen", QT_QUICK_BACKEND: "software" }, stdio: ["ignore", "pipe", "pipe"] });
   const [output, errors, code] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited]);
 
   if (code === 0 && /[1-9]\d* passed/.test(output)) return [];
