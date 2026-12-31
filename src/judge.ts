@@ -5,6 +5,9 @@ import type { Page } from "./markdown.js";
 
 const PLANTED = 5;
 
+/** A model sometimes answers with an empty list. */
+const PLANT_TRIES = 3;
+
 export type Problem = { readonly quote: string; readonly reason: string };
 
 type Plant = { readonly find: string; readonly replace: string; readonly reason: string };
@@ -76,9 +79,11 @@ const isFound = (plant: Plant, page: string, problems: readonly Problem[]) => {
 const judge = async (project: Project, name: string, text: string, ask: Ask) =>
   ((await ask(JUDGE, createInput(project, name, text), PROBLEMS)) as { problems: Problem[] }).problems;
 
-const plantMistakes = async (project: Project, page: Page, ask: Ask) => {
+const plantMistakes = async (project: Project, page: Page, ask: Ask, triesLeft = PLANT_TRIES): Promise<{ plants: Plant[]; text: string }> => {
   const { plants } = (await ask(PLANTER, createInput(project, page.name, page.text), PLANTS)) as { plants: Plant[] };
   const usable = plants.filter(({ find, replace }) => find !== replace && !find.includes("\n") && page.text.split(find).length === 2);
+
+  if (usable.length === 0 && triesLeft > 1) return plantMistakes(project, page, ask, triesLeft - 1);
 
   return { plants: usable, text: usable.reduce((text, { find, replace }) => text.replace(find, () => replace), page.text) };
 };

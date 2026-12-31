@@ -50,3 +50,16 @@ test("a problem in another line does not count as a planted mistake", async () =
 
   expect((await evaluatePage(project, page, model)).missed).toEqual(plants.slice(1));
 });
+
+test("a model that plants no mistake gets another try, and then fails the page", async () => {
+  const model = createModel([], [quote("The hand turns once in 90 seconds."), quote("| length | 40 | The size. |")]);
+  let asked = 0;
+
+  const createShyModel =
+    (emptyAnswers: number): Ask =>
+    async (instructions, input, schema) =>
+      JSON.stringify(schema).includes("plants") && ++asked <= emptyAnswers ? { plants: [] } : model(instructions, input, schema);
+
+  expect((await evaluatePage(project, page, createShyModel(1))).planted).toBe(2);
+  expect(evaluatePage(project, page, createShyModel(Infinity))).rejects.toThrow("planted no mistake");
+});
