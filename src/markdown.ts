@@ -19,11 +19,15 @@ export type Section = {
   code: string;
 };
 
+/** A name in backticks outside the examples, such as `length`, `start()` or `--name <name>`. */
+export type Name = { readonly code: string; readonly name: string; readonly line: number };
+
 export type Page = {
   readonly name: string;
   readonly text: string;
   readonly sections: readonly Section[];
   readonly examples: readonly Example[];
+  readonly names: readonly Name[];
   readonly links: readonly string[];
   readonly anchors: ReadonlySet<string>;
 };
@@ -31,6 +35,14 @@ export type Page = {
 const CODE = /`([^`]+)`/g;
 
 export const listCode = (text: string) => [...text.matchAll(CODE)].map(([, code = ""]) => code);
+
+const readNames = (text: string, line: number): readonly Name[] =>
+  listCode(text).flatMap((code) => {
+    const [, path = ""] = /^(-{0,2}[A-Za-z_$][\w$-]*(?:\.[A-Za-z_$][\w$]*)*)(?:\(.*\))?(?: <.*>)?$/.exec(code) ?? [];
+    const name = path.split(".").at(-1);
+
+    return name ? [{ code, name, line }] : [];
+  });
 
 const cleanTitle = (title: string) =>
   title
@@ -55,6 +67,7 @@ const splitRow = (line: string) =>
 export const readPage = (name: string, text: string): Page => {
   const sections: Section[] = [{ title: "", path: [], rows: [], text: "", code: "" }];
   const examples: Example[] = [];
+  const names: Name[] = [];
   const anchors = new Set<string>();
   const levels: { readonly level: number; readonly title: string }[] = [];
   let header: readonly string[] | null = null;
@@ -84,6 +97,8 @@ export const readPage = (name: string, text: string): Page => {
       header = null;
       continue;
     }
+
+    names.push(...readNames(line, index + 1));
 
     const heading = /^(#{1,6})\s+(.+?)\s*$/.exec(line);
 
@@ -123,5 +138,5 @@ export const readPage = (name: string, text: string): Page => {
   const prose = sections.map((section) => section.text.replace(/`[^`\n]*`/g, "")).join("\n");
   const links = [...prose.matchAll(/\]\(\s*<?([^)\s>]+)>?[^)]*\)/g)].map(([, link = ""]) => link);
 
-  return { name, text, sections, examples, links, anchors };
+  return { name, text, sections, examples, names, links, anchors };
 };

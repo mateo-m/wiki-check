@@ -5,6 +5,15 @@ import { join } from "node:path";
 import { type Page, readPage } from "./markdown.js";
 import type { SurfaceSource } from "./surface.js";
 
+export type Fact = {
+  readonly page: string;
+  /** An exact text of the page, such as `400 ms`. */
+  readonly says: string;
+  readonly file: string;
+  /** An exact text of the file, such as `var duration = 400`. */
+  readonly code: string;
+};
+
 export type Config = {
   /** The files that each page describes, as glob patterns. `README` is the README of the repository. */
   readonly pages: Readonly<Record<string, readonly string[]>>;
@@ -15,6 +24,10 @@ export type Config = {
   readonly internal?: readonly string[];
   /** Members that come from a type of Qt, such as `Travel.running`. */
   readonly inherited?: readonly string[];
+  /** Names in the pages that come from other software, such as `toLocaleString`. `Home/*` stands for all names of a page. */
+  readonly external?: readonly string[];
+  /** Sentences that no table can hold. Each one ties words of a page to the code that makes them true. */
+  readonly facts?: readonly Fact[];
   readonly qml?: {
     /** Lines in front of an example without imports. */
     readonly header: string;
@@ -37,7 +50,12 @@ export type Project = {
   readonly files: readonly string[];
 };
 
-export type Lock = { readonly wiki: string; readonly pages: Readonly<Record<string, string>> };
+export type Lock = {
+  readonly wiki: string;
+  readonly pages: Readonly<Record<string, string>>;
+  /** The pages that a model read, with the hash that they had then. */
+  readonly readByModel?: Readonly<Record<string, string>>;
+};
 
 export const LOCK_FILE = "wiki.lock.json";
 

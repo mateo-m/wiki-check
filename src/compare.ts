@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { type Config, type Project, hashPage, isLayout, matchFiles, readLock, runGit } from "./config.js";
@@ -33,8 +33,8 @@ const compareRow = (row: Row, member: Member, section: Section) => {
   const type = listCode(row.cells.type ?? "").join("");
   const [value] = listCode(row.cells.default ?? "");
   const saysReadOnly = /read-only/i.test(row.text) || /\bread\b/i.test(section.title);
-  const saysOptional = /\boptional\b/i.test(row.cells.type ?? "");
-  const saysRequired = /\brequired\b/i.test(row.cells.type ?? "");
+  // A field with a default is optional.
+  const saysOptional = /\boptional\b/i.test(row.cells.type ?? "") || value !== undefined;
 
   if (type && member.type && member.type !== "alias" && normalizeType(type) !== normalizeType(member.type)) {
     problems.push(`has the type ${type}, and the code has ${member.type}`);
@@ -48,8 +48,9 @@ const compareRow = (row: Row, member: Member, section: Section) => {
     problems.push(member.isReadOnly ? "is read-only in the code" : "is not read-only in the code");
   }
 
-  if (saysOptional && member.isOptional === false) problems.push("is required in the code");
-  if (saysRequired && member.isOptional === true) problems.push("is optional in the code");
+  if (row.cells.type !== undefined && member.isOptional !== undefined && saysOptional !== member.isOptional) {
+    problems.push(member.isOptional ? "is optional in the code" : "is required in the code");
+  }
 
   return problems;
 };
@@ -138,11 +139,11 @@ export const checkLinks = ({ root, wikiFolder, repository, pages }: Pick<Project
 
     if (file) return existsSync(join(root, file)) ? null : "no such file in the repository";
 
-    const isWikiLink = link === wiki || link.startsWith(`${wiki}/`) || link.startsWith(`${wiki}#`);
+    const isWikiLink = link.startsWith(wiki);
 
     if (/^[a-z]+:/i.test(link) && !isWikiLink) return null;
 
-    const [path = "", anchor] = (isWikiLink ? link.slice(wiki.length + 1) || "Home" : link).split("#");
+    const [path = "", anchor] = (isWikiLink ? link.slice(wiki.length).replace(/^\//, "") || "Home" : link).split("#");
     const isReadme = page.name === "README" && !isWikiLink;
     const target = path === "" ? page : isReadme ? undefined : pages.find(({ name }) => name === decodeURIComponent(path));
 
@@ -161,6 +162,56 @@ export const checkLinks = ({ root, wikiFolder, repository, pages }: Pick<Project
     }),
   );
 };
+
+/** The files that can prove a name. The documentation and the packages of other people cannot. */
+const readCode = ({ root, files }: Pick<Project, "root" | "files">) =>
+  files
+    .filter((file) => !/(?:^|\/)vendor\/|\.(?:md|lock|tgz|png|webp|ttf)$|^wiki(?:\.lock)?\.json$/.test(file))
+    .map((file) => `${file}\n${readFileSync(join(root, file), "utf8")}`)
+    .join("\n");
+
+const codeOf = new WeakMap<readonly string[], ReadonlySet<string>>();
+
+/** All words of the code. The eval asks for them many times. */
+const listWords = (project: Pick<Project, "root" | "files">) => {
+  const words = codeOf.get(project.files) ?? new Set(readCode(project).match(/-{0,2}[\w$]+(?:-[\w$]+)*/g)?.flatMap((word) => [word, ...word.split("-")]));
+
+  codeOf.set(project.files, words);
+
+  return words;
+};
+
+/** Finds names in the text that the code does not have. */
+export const checkNames = (project: Project) => {
+  const { external = [], inherited = [] } = project.config;
+  const inheritedNames = inherited.map((name) => name.split(".").at(-1));
+  const words = listWords(project);
+  const pages = project.pages.filter(({ name }) => !isLayout(name));
+  const unused = external.filter((other) => !pages.some((page) => other === `${page.name}/*` || page.names.some(({ name }) => name === other)));
+
+  return [
+    ...pages
+      .filter((page) => !external.includes(`${page.name}/*`))
+      .flatMap((page) =>
+        page.names
+          .filter(({ name }) => !words.has(name) && !external.includes(name) && !inheritedNames.includes(name))
+          .map(({ code, line }) => `${page.name}, line ${line}: the code has no ${code}. If it comes from other software, list it in "external" of wiki.json.`),
+      ),
+    ...unused.map((name) => `wiki.json lists ${name} in "external", and no page has it`),
+  ];
+};
+
+/** Checks the sentences of `facts`: the page still says them, and the code still makes them true. */
+export const checkFacts = ({ root, pages, config }: Project) =>
+  (config.facts ?? []).flatMap(({ page, says, file, code }) => {
+    const text = pages.find(({ name }) => name === page)?.text ?? "";
+    const source = existsSync(join(root, file)) ? readFileSync(join(root, file), "utf8") : "";
+
+    return [
+      ...(text.includes(says) ? [] : [`${page} does not say "${says}" any more. Change the page, or the fact in wiki.json.`]),
+      ...(source.includes(code) ? [] : [`${page} says "${says}", and ${file} has no "${code}" any more`]),
+    ];
+  });
 
 /** Checks that each page has its sources, and that no code is without a page. */
 export const checkCoverage = (project: Project) => {
@@ -205,13 +256,13 @@ export const checkLock = (project: Project) => {
   return problems;
 };
 
-export const compareProject = (project: Project) => {
-  const entries = readSurface(project.root, project.config.surface);
+export const readEntries = ({ root, config }: Project) => readSurface(root, config.surface);
 
-  return [
-    ...checkCoverage(project),
-    ...checkLinks(project),
-    ...compareSurface(project.pages, entries, project.config),
-    ...checkCommands(project.pages, entries, project.packageName),
-  ];
-};
+export const compareProject = (project: Project, entries: readonly Entry[]) => [
+  ...checkCoverage(project),
+  ...checkLinks(project),
+  ...checkNames(project),
+  ...checkFacts(project),
+  ...compareSurface(project.pages, entries, project.config),
+  ...checkCommands(project.pages, entries, project.packageName),
+];

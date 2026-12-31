@@ -10,5 +10,9 @@
     "Development": ["package.json", ".github/workflows/*"]
   },
   "code": ["src/*"],
-  "surface": [{ "command": ["bun", "src/cli.ts"], "title": "Commands" }]
+  "surface": [{ "command": ["bun", "src/cli.ts"], "title": "Commands" }],
+  "external": ["next"],
+  "facts": [
+    {"page": "Commands", "says": "five planted mistakes", "file": "src/judge.ts", "code": "const PLANTED = 5;"}
+  ]
 }

@@ -1,11 +1,12 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-import { checkLock, compareProject } from "../src/compare.js";
+import { checkLock, compareProject, readEntries } from "../src/compare.js";
 import { LOCK_FILE, hashPage, readProject, runGit } from "../src/config.js";
 import { checkExamples } from "../src/examples.js";
+import { evaluateChecks } from "../src/plant.js";
 
 const FILES = {
   "package.json": JSON.stringify({
@@ -23,6 +24,8 @@ const FILES = {
     ],
     internal: ["Hand.turns"],
     inherited: ["Hand.opacity"],
+    external: ["real"],
+    facts: [{ page: "Types", says: "at 6 o'clock", file: "qml/Hand.qml", code: "inside: 6" }],
   }),
   "qml/qmldir": "Hand 1.0 Hand.qml\n",
   "qml/Hand.qml": `import QtQuick 2.15
@@ -35,7 +38,7 @@ Item {
     property int turns: 0
     signal stopped()
     function start() { var length = 2; }
-    Item { property int inside: 3 }
+    Item { property int inside: 6 }
 }
 `,
   "qml/time.js": ".pragma library\nfunction read(now) { return now; }\n",
@@ -86,7 +89,7 @@ bunx clock make \\
 | \`opacity\` | \`real\` | \`1\` | From \`Item\`. |
 | \`moving\` | \`bool\`, read-only | \`false\` | Whether it moves. |
 
-\`start()\` starts it, and \`stopped()\` tells when it stops. \`read(now)\` is in \`time.js\`.
+\`start()\` starts it, and \`stopped()\` tells when it stops. It starts at 6 o'clock. \`read(now)\` is in \`time.js\`.
 
 \`\`\`json
 { "hand": 1 }
@@ -98,9 +101,11 @@ type FileName = keyof typeof FILES;
 
 let root: string;
 
-const write = (path: string, text: string) => {
-  mkdirSync(dirname(join(root, path)), { recursive: true });
-  writeFileSync(join(root, path), text);
+const template = mkdtempSync(join(tmpdir(), "wiki-check-"));
+
+const write = (path: string, text: string, folder = root) => {
+  mkdirSync(dirname(join(folder, path)), { recursive: true });
+  writeFileSync(join(folder, path), text);
 };
 
 const change = (path: FileName, find: string, replace: string) => {
@@ -110,7 +115,11 @@ const change = (path: FileName, find: string, replace: string) => {
 
 const read = () => readProject(root, join(root, ".wiki"));
 
-const compare = () => compareProject(read());
+const compare = () => {
+  const project = read();
+
+  return compareProject(project, readEntries(project));
+};
 
 const commitWiki = () => {
   const wiki = join(root, ".wiki");
@@ -119,14 +128,19 @@ const commitWiki = () => {
   runGit(wiki, "-c", "user.name=t", "-c", "user.email=t@example.org", "commit", "-qm", "Change", "--allow-empty");
 };
 
+beforeAll(() => {
+  for (const [path, text] of Object.entries({ ...FILES, ".gitignore": ".wiki/\n" })) write(path, text, template);
+  runGit(template, "init", "-q", "--template=");
+  runGit(join(template, ".wiki"), "init", "-q", "--template=");
+  // The commits of a test must not wait for the signing key of the person who runs it.
+  runGit(join(template, ".wiki"), "config", "commit.gpgsign", "false");
+});
+
+afterAll(() => rmSync(template, { recursive: true, force: true }));
+
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "wiki-check-"));
-  for (const [path, text] of Object.entries(FILES)) write(path, text);
-  runGit(root, "init", "-q");
-  runGit(join(root, ".wiki"), "init", "-q");
-  // The commits of a test must not wait for the signing key of the person who runs it.
-  runGit(join(root, ".wiki"), "config", "commit.gpgsign", "false");
-  write(".gitignore", ".wiki/\n");
+  cpSync(template, root, { recursive: true });
 });
 
 afterEach(() => rmSync(root, { recursive: true, force: true }));
@@ -155,6 +169,7 @@ describe("a change of the code without the pages", () => {
     ["a new export", "src/index.ts", "export const folder", "export const files = 1;\nexport const folder", "No page mentions files"],
     ["a new option", "src/cli.ts", "[--zone", "[--size <n>] [--zone", "does not describe --size"],
     ["a removed option", "src/cli.ts", " [--zone <zone>]", "", "--zone <zone> does not exist"],
+    ["a value in a sentence", "qml/Hand.qml", "inside: 6", "inside: 7", "Types says \"at 6 o'clock\", and qml/Hand.qml has no"],
     ["a removed hidden name", "qml/Hand.qml", "property int turns: 0", "", "wiki.json hides Hand.turns"],
   ])("%s", (_name, path, find, replace, problem) => {
     change(path, find, replace);
@@ -174,7 +189,12 @@ describe("a wrong page", () => {
     ["a link to no page", ".wiki/Home.md", "(Types)", "(Type)", "no such page"],
     ["a link to no section", ".wiki/Home.md", "Types#hand", "Types#hands", "no such section"],
     ["a wrong link in the README", "README.md", "wiki/Types#hand", "wiki/Types#arm", "no such section"],
+    ["a wrong link to the wiki itself", "README.md", "clock/wiki/Types#hand", "clock/wikis", "no such page"],
     ["a link to no file", "README.md", "main/src/index.ts", "main/src/none.ts", "no such file"],
+    ["a name that the code does not have", ".wiki/Home.md", "[Types]", "`Hans` [Types]", "Home, line 1: the code has no Hans"],
+    ["a name of other software that no page has", "wiki.json", '"real"', '"real","fake"', 'lists fake in "external"'],
+    ["a sentence without its fact", ".wiki/Types.md", "6 o'clock", "7 o'clock", "Types does not say"],
+    ["a required field that the page calls optional", "README.md", "`string` | The name", "`string`, optional | The name", "name is required"],
     ["an option that does not exist", "README.md", "--name Paris", "--title Paris", "no option --title"],
   ])("%s", (_name, path, find, replace, problem) => {
     change(path, find, replace);
@@ -242,4 +262,47 @@ describe("the lock", () => {
       "The wiki is not at the commit of the last eval. Run wiki-check eval.",
     ]);
   });
+});
+
+describe("the eval without a model", () => {
+  const CLI = join(import.meta.dir, "../src/cli.ts");
+  const run = (...args: string[]) => {
+    const { stdout, stderr, exitCode } = Bun.spawnSync(["bun", CLI, ...args], { cwd: root });
+
+    return { output: `${stdout}${stderr}`, exitCode };
+  };
+
+  test("finds every mistake that it makes", async () => {
+    const project = read();
+    const results = Object.values(await evaluateChecks(project, readEntries(project)));
+
+    expect(results.flatMap(({ missed }) => missed)).toEqual([]);
+    for (const { planted } of results) expect(planted).toBeGreaterThan(0);
+  });
+
+  test("names a value that no page has", async () => {
+    change(".wiki/Types.md", "| `80` |", "|  |");
+    const project = read();
+    const results = await evaluateChecks(project, readEntries(project));
+
+    expect(results["Changes of the code"].missed).toEqual(["the default of Hand.length (qml/Hand.qml)"]);
+  });
+
+  test("writes a lock that fits, and names the pages to read again", () => {
+    commitWiki();
+    expect(run("eval")).toMatchObject({ exitCode: 0 });
+    expect(run("check")).toMatchObject({ exitCode: 0 });
+
+    change("qml/Hand.qml", "var length = 2", "var length = 3");
+    expect(run("check").exitCode).toBe(1);
+    expect(run("eval").output).toContain("read them again: Types\n");
+    expect(run("check")).toMatchObject({ exitCode: 0 });
+  }, 60_000);
+
+  test("does not write the lock when the checks miss a mistake", () => {
+    change(".wiki/Types.md", "| `80` |", "|  |");
+    commitWiki();
+    expect(run("eval")).toMatchObject({ exitCode: 1 });
+    expect(run("check").output).toContain("Run wiki-check eval.");
+  }, 60_000);
 });
