@@ -166,8 +166,10 @@ const acceptAll = (folder = root) => {
   writeLock(folder, { wiki: runGit(project.wikiFolder, "rev-parse", "HEAD"), sections: createEntries(project, ties) });
 };
 
-const run = (...args: string[]) => {
-  const { stdout, stderr, exitCode } = Bun.spawnSync(["bun", CLI, ...args], { cwd: root });
+const run = (...args: string[]) => runWith({}, ...args);
+
+const runWith = (env: Record<string, string | undefined>, ...args: string[]) => {
+  const { stdout, stderr, exitCode } = Bun.spawnSync(["bun", CLI, ...args], { cwd: root, env: { ...process.env, ...env } });
 
   return { output: `${stdout}${stderr}`, exitCode };
 };
@@ -543,6 +545,13 @@ test("a changed name in an import of many lines counts where the code uses it", 
   const { unnoticed } = evaluateCode(code, project.files, ties, (id) => matchPath(id, "tests"));
 
   expect(unnoticed.filter((place) => /^src\/index\.ts:[1-3] /.test(place))).toEqual([]);
+});
+
+test("a computer without Qt gets the names of the settings", () => {
+  const { output, exitCode } = runWith({ QT5_PYTHON: undefined, QT5_BIN: join(root, "no-qt") }, "check");
+
+  expect(exitCode).toBe(1);
+  expect(output).toContain("Set QT5_BIN to the folder of its qmltestrunner, or QT5_PYTHON");
 });
 
 test("the eval fails when a project has no code to change", () => {

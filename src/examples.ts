@@ -144,7 +144,11 @@ const checkTypes = (examples: readonly Located[], folder: string, project: Proje
 const findRunner = () => {
   const { QT5_PYTHON: python, QT5_BIN: tools = "/usr/lib/qt5/bin" } = process.env;
 
-  return python ? [python, join(import.meta.dir, "../tools/qmltestrunner.py")] : [join(tools, "qmltestrunner")];
+  const program = python || join(tools, "qmltestrunner");
+
+  if (!Bun.which(program)) throw new Error(`The QML examples need Qt 5.15, and ${program} does not exist. Set QT5_BIN to the folder of its qmltestrunner, or QT5_PYTHON to a Python that has the PyQt5 package.`);
+
+  return python ? [program, join(import.meta.dir, "../tools/qmltestrunner.py")] : [program];
 };
 
 const toUrl = (path: string) => `file:///${path.replaceAll("\\", "/").replace(/^\//, "")}`;

@@ -305,7 +305,7 @@ type PythonSymbol = { readonly name: string; readonly line: number; readonly las
 
 export const findPython = () => {
   const names = [process.env.WIKI_CHECK_PYTHON, "python3", "python"].filter((name) => name !== undefined && name !== "");
-  const python = names.find((name) => Bun.spawnSync([name as string, "-c", "import ast; ast.unparse"], { stdout: "ignore", stderr: "ignore" }).success);
+  const python = names.find((name) => Bun.which(name as string) && Bun.spawnSync([name as string, "-c", "import ast; ast.unparse"], { stdout: "ignore", stderr: "ignore" }).success);
 
   if (!python) throw new Error("The project has Python files, and there is no Python 3.9 or later to read them. Set WIKI_CHECK_PYTHON to one.");
 
