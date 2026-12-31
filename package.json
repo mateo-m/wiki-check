@@ -2,7 +2,7 @@
   "name": "wiki-check",
   "version": "0.1.0",
   "description": "Keeps a GitHub Wiki equal to the code that it documents",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "repository": { "type": "git", "url": "git+ssh://git@github.com/mateo-m/wiki-check.git" },
   "type": "module",
   "engines": { "bun": ">=1.4" },

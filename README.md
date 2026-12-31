@@ -167,4 +167,4 @@ A tag `v<version>` makes a release.
 
 ## License
 
-All rights reserved.
+[MIT](LICENSE)
