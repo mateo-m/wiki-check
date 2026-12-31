@@ -94,6 +94,13 @@ bunx clock make \\
 \`\`\`json
 { "hand": 1 }
 \`\`\`
+
+\`\`\`js
+.pragma library
+.import "math.js" as Maths
+
+function read(now) { return Maths.round(now); }
+\`\`\`
 `,
 };
 
@@ -216,6 +223,7 @@ describe("a wrong example", () => {
   test.each<[string, FileName, string, string, string]>([
     ["TypeScript with a wrong field", "README.md", "{ name: folder }", "{ title: folder }", "'title' does not exist"],
     ["TypeScript with a wrong import", "README.md", "createClock, folder", "makeClock, folder", "no exported member 'makeClock'"],
+    ["JavaScript for QML", ".wiki/Types.md", "{ return Maths", "{ { return Maths", "Types, example at line 17"],
     ["JSON", ".wiki/Types.md", '"hand": 1', "hand: 1", "Types, example at line 13"],
   ])("%s", async (_name, path, find, replace, problem) => {
     change(path, find, replace);

@@ -46,9 +46,12 @@ const checkJson = (example: Located) => {
 
 const readMessage = ({ messageText }: ts.Diagnostic) => ts.flattenDiagnosticMessageText(messageText, " ");
 
+/** JavaScript for QML can start with lines such as `.pragma library`, which TypeScript does not know. */
+const hideDirectives = (code: string) => code.replace(/^[ \t]*\.(?:pragma|import)\b/gm, "//$&");
+
 /** An example without imports is a part of a file, so only its syntax counts. */
 const checkSyntax = (example: Located) =>
-  (ts.transpileModule(example.code, { reportDiagnostics: true, compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext } }).diagnostics ?? []).map(
+  (ts.transpileModule(hideDirectives(example.code), { reportDiagnostics: true, compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext } }).diagnostics ?? []).map(
     (diagnostic) => `${describe(example)}: ${readMessage(diagnostic)}`,
   );
 
