@@ -48,15 +48,21 @@ export const createClock = (clock: Clock) => clock.name.slice(0, LIMIT);
 
 See [the hand](https://github.com/someone/clock/wiki/Types#hand) and [the code](https://github.com/someone/clock/blob/main/src/index.ts).
 `,
-  ".wiki/Home.md": `<!-- code: none -->
+  ".wiki/Home.md": `<!-- code: package.json, qml/qmldir -->
 
 [Types](Types) and [the hand](Types#hand)
+
+## Licence
+
+<!-- code: none -->
+
+Free for everyone.
 `,
   ".wiki/_Sidebar.md": "[Home](Home)\n",
   ".wiki/Library.md": `## createClock
 
 <!-- api: createClock -->
-\`\`\`ts
+\`\`\`ts generated
 createClock(clock: Clock): string
 \`\`\`
 
@@ -76,7 +82,7 @@ createClock({ name: "Paris", size: "big" });
 ## The command
 
 <!-- api: clock -->
-\`\`\`text
+\`\`\`text generated
 Usage: clock make --name <name> [--zone <zone>]
        clock stop
 \`\`\`
@@ -144,6 +150,7 @@ const change = (path: FileName, find: string, replace: string) => {
 };
 
 const read = () => load(root, join(root, ".wiki"));
+const checkExamplesOf = ({ project, api }: ReturnType<typeof read>) => checkExamples(project, api);
 const listKeys = () => listPending(read()).map(({ key }) => key);
 
 const commitWiki = (folder = root) => {
@@ -156,7 +163,7 @@ const commitWiki = (folder = root) => {
 const acceptAll = (folder = root) => {
   const { project, ties } = load(folder, join(folder, ".wiki"));
 
-  writeLock(folder, { wiki: runGit(project.wikiFolder, "rev-parse", "HEAD"), sections: createEntries(project.pages, ties) });
+  writeLock(folder, { wiki: runGit(project.wikiFolder, "rev-parse", "HEAD"), sections: createEntries(project, ties) });
 };
 
 const run = (...args: string[]) => {
@@ -187,7 +194,7 @@ afterEach(() => rmSync(root, { recursive: true, force: true }));
 test("pages that fit the code have no problem", async () => {
   expect(listProblems(read())).toEqual([]);
   expect(listKeys()).toEqual([]);
-  expect((await checkExamples(read().project)).problems).toEqual([]);
+  expect((await checkExamplesOf(read())).problems).toEqual([]);
 });
 
 describe("a change of the code is a mistake in its table", () => {
@@ -230,8 +237,42 @@ describe("a change inside the code names its sections", () => {
 
   test.each(["src/other.ts", "src/élément.ts"])("a new file %s that no section is about", (path) => {
     write(path, "export const OTHER = 3;\n");
-    expect(listProblems(read()).join("\n")).toContain(`in ${path}. Add <!-- code: ${path} -->`);
+    expect(listProblems(read()).join("\n")).toContain(`in ${path}. Add <!-- also code: ${path} -->`);
   });
+});
+
+describe("a part that no section is about", () => {
+  test.each<[string, string, string]>([
+    [".github/workflows/release.yml", 'on:\n  push:\n    tags: ["v*"]\n', "No section is about on.push"],
+    [" space.ts", "export const nope = 3;\n", "No section is about nope in  space.ts"],
+    ["src/load.py", "from clock import run\n", "No section is about the file itself in src/load.py"],
+    ["src/broken.ts", "export const = 3;\n", "No section is about the file itself in src/broken.ts"],
+  ])("%s", (path, text, problem) => {
+    write(path, text);
+    expect(listProblems(read()).join("\n")).toContain(problem);
+  });
+
+  test("a function in a file that two sections describe", () => {
+    change("src/index.ts", "export const createClock", "export const files = () => 1;\nfunction unmentioned() { return 9; }\nexport const createClock");
+    change(".wiki/Types.md", "## Time", "## Files\n\n<!-- api: files -->\n```ts generated\nfiles(): number\n```\n\n## Time");
+    expect(listProblems(read()).join("\n")).toContain("No section is about unmentioned in src/index.ts. Add <!-- also code: src/index.ts#unmentioned -->");
+    change(".wiki/Types.md", "## Files", "## Files\n\n<!-- also code: src/index.ts#unmentioned -->");
+    expect(listProblems(read())).toEqual([]);
+  });
+
+  test("a part that wiki.json leaves out", () => {
+    write("settings.yml", "server:\n  port: 1\nlevel: 2\n");
+    change("wiki.json", '"tests"', '"tests","settings.yml#server"');
+    expect(listProblems(read()).join("\n")).toContain("No section is about level in settings.yml");
+  });
+});
+
+test("the section after a change names the line of a setting", () => {
+  write("settings.yml", "server:\n  host: a\n  port: 1\n");
+  change(".wiki/Home.md", "package.json, ", "package.json, settings.yml, ");
+  acceptAll();
+  write("settings.yml", "server:\n  host: a\n  port: 2\n");
+  expect(run("check").output).toContain("server.port changed (settings.yml:3)");
 });
 
 describe("a wrong page", () => {
@@ -252,8 +293,13 @@ describe("a wrong page", () => {
     ["a name that only a test has", ".wiki/Types.md", "`Hand.start`", "`createLongName()`", "only tests/clock.test.ts has it"],
     ["a name in the sidebar", ".wiki/_Sidebar.md", "[Home](Home)", "[Home](Home) `phantom`", "`phantom` is wrong"],
     ["a name of other software that no page has", "wiki.json", '"Item"', '"Item","fake"', "lists fake in external"],
-    ["a section without code", ".wiki/Home.md", "<!-- code: none -->", "", "Home names no code"],
+    ["a section without code", ".wiki/Home.md", "<!-- code: none -->", "", "Home#licence names no code"],
     ["a marker for nothing", ".wiki/Home.md", "code: none", "code: src/none.ts", "the marker names src/none.ts"],
+    ["a title that says another kind", ".wiki/Types.md", "| Name | Type | Default |", "| Method | Type | Default |", "has the title Method, and label is a property"],
+    ["a table without a description", ".wiki/Library.md", "| Name | Type | Meaning |\n| --- | --- | --- |\n| `name` | `string` | The name. |\n| `zone` | `string`, optional | The zone. |\n| `size` | `\"big\" \\| \"small\"`, optional | The size. |", "| Name | Type |\n| --- | --- |\n| `name` | `string` |\n| `zone` | `string`, optional |\n| `size` | `\"big\" \\| \"small\"`, optional |", "has no column that says what each part is"],
+    ["a longer chain of names", ".wiki/Types.md", "`Hand.start`", "`Hand.length.vanish()`", "the code has no vanish"],
+    ["a link in HTML", ".wiki/Home.md", "Free for", "<a href='Gone'>Free</a> for", "the link Gone is wrong"],
+    ["a wrong anchor in the README", "README.md", "See ", "[Up](README.md#absent) See ", "the link README.md#absent is wrong"],
     ["a link to no page", ".wiki/Home.md", "(Types)", "(Type)", "no such page"],
     ["a link to no section", ".wiki/Home.md", "Types#hand", "Types#hands", "no such section"],
     ["a wrong link in a title", ".wiki/Types.md", "## Time", "## [Time](Tim)", "no such page"],
@@ -263,6 +309,30 @@ describe("a wrong page", () => {
   ])("%s", (_name, path, find, replace, problem) => {
     change(path, find, replace);
     expect(listProblems(read()).join("\n")).toContain(problem);
+  });
+
+  test("a link with an encoded title, a query or a folder is right", () => {
+    change("README.md", "See ", "[Index](./src/index.ts) [Folder](src) [Code](https://github.com/someone/clock/blob/main/src/index.ts?plain=1#L1) See ");
+    change(".wiki/Home.md", "## Licence", "[Café](#caf%C3%A9)\n\n## Café\n\n<!-- code: none -->\n\n## Licence");
+    expect(listProblems(read())).toEqual([]);
+  });
+
+  test.each([
+    ["README.md", "README is the name of the project's own page"],
+    ["sub/types.md", "Types is already the name of"],
+  ])("a second page with the name of %s", (path, problem) => {
+    write(`.wiki/${path}`, "This is another page.\n");
+    expect(read).toThrow(problem);
+  });
+
+  test("a page with an ending in capitals", () => {
+    write(".wiki/More.MD", "[Broken](Gone)\n");
+    expect(listProblems(read()).join("\n")).toContain("More: the link Gone is wrong");
+  });
+
+  test("a clone of another wiki", () => {
+    runGit(join(root, ".wiki"), "remote", "add", "origin", "git@github.com:other/clock.wiki.git");
+    expect(read).toThrow("is a clone of other/clock.wiki");
   });
 
   test("a page that nothing can check", () => {
@@ -307,6 +377,8 @@ describe("a wrong example", () => {
     ["TypeScript with another name of the language", ".wiki/Library.md", '```ts\nimport { createClock }', '```typescript\nimport { makeClock }', "no exported member 'makeClock'"],
     ["JavaScript for QML", ".wiki/Types.md", "{ return Math", "{ { return Math", "Types#time, example 2"],
     ["TypeScript in a script for QML", ".wiki/Types.md", "round(now)", "round(now: int)", "Types#time, example 2"],
+    ["a name in a handler that runs later", ".wiki/Types.md", "## Time", "```qml\nTimer { interval: 100; running: true; onTriggered: absent.fire() }\n```\n\n## Time", "absent is not defined"],
+    ["a name in a function that nothing calls", ".wiki/Types.md", "Math.round(now)", "new MissingHttp()", "MissingHttp is not defined"],
     ["a name that a binding does not find", ".wiki/Types.md", "## Time", "```qml\nText { text: absent.name }\n```\n\n## Time", "absent is not defined"],
     ["a worker script that imports nothing", ".wiki/Types.md", "## Time", '```js\nimport { x } from "./none.mjs";\nWorkerScript.onMessage = x;\n```\n\n## Time', "imports none.mjs, and that file does not exist"],
     ["a worker script with a mistake", ".wiki/Types.md", "## Time", "```js\nWorkerScript.onMessage = (x => {\n```\n\n## Time", "SyntaxError"],
@@ -315,7 +387,7 @@ describe("a wrong example", () => {
   ])("%s", async (_name, path, find, replace, problem) => {
     change(path, find, replace);
     if (replace.includes("~~~")) change(path, "1 }\n```", "1 }\n~~~");
-    expect((await checkExamples(read().project)).problems.join("\n")).toContain(problem);
+    expect((await checkExamplesOf(read())).problems.join("\n")).toContain(problem);
   });
 
   test("is found when the repository has a correct file of the same name", async () => {
@@ -323,12 +395,12 @@ describe("a wrong example", () => {
     change("wiki.json", '"ignore"', '"examples":{"folders":{".":"tests/app"}},"ignore"');
     change(".wiki/Types.md", "{ return Math", "{ { return Math");
     write(".wiki/Types.md", `${readText(".wiki/Types.md")}\n\`\`\`qml\nItem {}\n\`\`\`\n`);
-    expect((await checkExamples(read().project)).problems.join("\n")).toContain("Types#time, example 2");
+    expect((await checkExamplesOf(read())).problems.join("\n")).toContain("Types#time, example 2");
   });
 
   test("leaves no folder, and keeps the folders of others", async () => {
     write(".wiki-examples/keep.txt", "mine");
-    await checkExamples(read().project);
+    await checkExamplesOf(read());
     expect(readText(".wiki-examples/keep.txt")).toBe("mine");
     expect(runGit(root, "status", "--porcelain", "--ignored")).not.toContain(".wiki-examples-");
   });
@@ -347,8 +419,15 @@ describe("write", () => {
     expect(listProblems(read())).toEqual(["Types#hand: the table of Hand does not say what depth is"]);
   });
 
+  test("keeps an example that follows the marker", () => {
+    change(".wiki/Library.md", "```ts generated\ncreateClock(clock: Clock): string\n```\n\n", "");
+    change(".wiki/Library.md", 'import { createClock } from "clock";\n\n', "");
+    run("write");
+    expect(readText(".wiki/Library.md")).toContain('```ts\ncreateClock({ name: "Paris", size: "big" });\n```');
+  });
+
   test("puts a missing signature before an example", () => {
-    change(".wiki/Library.md", "```ts\ncreateClock(clock: Clock): string\n```\n\n", "");
+    change(".wiki/Library.md", "```ts generated\ncreateClock(clock: Clock): string\n```\n\n", "");
     run("write");
     expect(readText(".wiki/Library.md")).toBe(FILES[".wiki/Library.md"]);
   });
@@ -375,6 +454,38 @@ describe("the lock", () => {
     expect(listKeys()).toEqual(["Types#hand"]);
   }, 60_000);
 
+  test("accepts nothing while an example is wrong, and the eval stops too", () => {
+    change(".wiki/Types.md", '{ "hand": 1 }', "{ BAD }");
+    commitWiki();
+    expect(run("accept", "Types")).toMatchObject({ exitCode: 1 });
+    expect(listKeys()).toEqual(["Types#time"]);
+    expect(run("eval")).toMatchObject({ exitCode: 1 });
+  }, 60_000);
+
+  test("asks someone to read the sidebar and the settings of the check", () => {
+    change(".wiki/_Sidebar.md", "[Home](Home)", "[Home](Home) for everyone");
+    change("wiki.json", '"tests"', '"tests","tests/more"');
+    write("tests/more/a.ts", "");
+    expect(listKeys().toSorted()).toEqual(["_Sidebar", "wiki.json"]);
+  });
+
+  test("has no trouble with a page that has the name of a method", () => {
+    write(".wiki/constructor.md", "<!-- code: src/limit.ts -->\n\nThe limit is 24.\n");
+    expect(listPending(read())).toContainEqual(expect.objectContaining({ key: "constructor", kind: "new" }));
+  });
+
+  test("says how to repair a file that is cut off", () => {
+    write(LOCK_FILE, readText(LOCK_FILE).slice(0, 12));
+    expect(run("check").output).toContain("wiki.lock.json is damaged");
+  });
+
+  test("does not belong to a wiki without its commit", () => {
+    const lock = JSON.parse(readText(LOCK_FILE));
+
+    write(LOCK_FILE, JSON.stringify({ ...lock, wiki: "0".repeat(40) }));
+    expect(run("accept").output).toContain("does not have it");
+  }, 60_000);
+
   test("starts again from the lock of an older version", () => {
     write(LOCK_FILE, JSON.stringify({ wiki: "0", pages: { Home: "0" } }));
     expect(run("accept")).toMatchObject({ exitCode: 0 });
@@ -387,9 +498,14 @@ describe("the lock", () => {
   });
 });
 
+test("an unknown key in an entry of the settings is a mistake", () => {
+  change("wiki.json", '"exports":"src/index.ts"', '"exports":"src/index.ts","typo":true');
+  expect(read).toThrow("has an entry in api that is not right");
+});
+
 test("the eval finds every mistake that it makes", () => {
   const { project, code, api, ties } = read();
-  const changes = evaluateCode(code, project.files, ties, (path) => matchPath(path, "tests"));
+  const changes = evaluateCode(code, project.files, ties, (id) => matchPath(id, "tests"));
   const mistakes = evaluatePages(project, code, api);
 
   expect([...changes.unnoticed, ...mistakes.unnoticed]).toEqual([]);

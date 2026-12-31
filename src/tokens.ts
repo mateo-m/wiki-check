@@ -32,12 +32,15 @@ const findTemplateEnd = (text: string, start: number): number => {
   return text.length;
 };
 
-const canStartPattern = (before: string | undefined) =>
-  before === undefined || BEFORE_PATTERN.has(before) || !/[\p{L}\p{N}_$)\]}"'`]$/u.test(before);
+const canStartPattern = (before: string | undefined, isAfterCondition: boolean) =>
+  before === undefined || BEFORE_PATTERN.has(before) || (before === ")" ? isAfterCondition : !/[\p{L}\p{N}_$\]}"'`]$/u.test(before));
 
 function* readTokens(text: string, start = 0): Generator<Omit<Token, "isLast">> {
   let position = start;
   let before: string | undefined;
+  let isAfterCondition = false;
+  // The words before the open brackets. A pattern can follow `if (…)`, and a division follows `size(…)`.
+  const heads: (string | undefined)[] = [];
 
   while (position < text.length) {
     position += matchAt(SPACE, text, position).length;
@@ -50,11 +53,13 @@ function* readTokens(text: string, start = 0): Generator<Omit<Token, "isLast">> 
         : matchAt(NUMBER, text, position) ||
           matchAt(WORD, text, position) ||
           matchAt(STRING, text, position) ||
-          (letter === "/" && canStartPattern(before) ? matchAt(PATTERN, text, position) : "") ||
+          (letter === "/" && canStartPattern(before, isAfterCondition) ? matchAt(PATTERN, text, position) : "") ||
           matchAt(OPERATOR, text, position);
 
     yield { text: found, start: position, end: position + found.length };
     position += found.length;
+    if (found === "(") heads.push(before);
+    if (found === ")") isAfterCondition = /^(?:if|while|for|with)$/.test(heads.pop() ?? "");
     before = found;
   }
 }
@@ -66,6 +71,18 @@ export const tokenize = (text: string): readonly Token[] => {
   return tokens.map((token, index) => ({ ...token, isLast: /\n/.test(text.slice(token.end, tokens[index + 1]?.start ?? text.length)) || index === tokens.length - 1 }));
 };
 
-/** Leaves out what a formatter adds and removes. */
-export const isLayout = ({ text, isLast }: Token, next: Token | undefined) =>
-  (text === "," && next !== undefined && ")]}".includes(next.text)) || (text === ";" && (isLast || next?.text === "}"));
+const BEFORE_BREAK = /[\p{L}\p{N}_$)\]}"'`]$|^(?:\+\+|--)$/u;
+const AFTER_BREAK = /^(?:[\p{L}\p{N}_$"']|\+\+$|--$)/u;
+const ENDS_LINE = /^(?:return|break|continue|throw|yield|async)$/;
+
+/** The parts that decide what the code does. A new line is one of them where it can end a statement, such as after `return`. */
+export const listParts = (tokens: readonly Token[]): readonly string[] =>
+  tokens.flatMap((token, index) => {
+    const before = tokens[index - 1];
+    const next = tokens[index + 1];
+
+    // `[,]` is a list with one place, so only a comma after a value is layout.
+    if (token.text === "," && next && ")]}".includes(next.text) && before && !"[,".includes(before.text)) return [];
+
+    return before?.isLast && (ENDS_LINE.test(before.text) || (BEFORE_BREAK.test(before.text) && AFTER_BREAK.test(token.text))) ? ["\n", token.text] : [token.text];
+  });

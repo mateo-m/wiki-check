@@ -1,16 +1,16 @@
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import type { Tokens } from "marked";
 
 import { type Api, type Entry, type Member } from "./api.js";
-import type { ApiBlock, Page } from "./pages.js";
+import { type ApiBlock, GENERATED, type Page } from "./pages.js";
 import { type Project, matchPath } from "./project.js";
 
 type Column = "name" | "type" | "default" | "free";
 type Update = { readonly raw: string; readonly problems: readonly string[] };
 
 const FENCE = "```";
-const FOREIGN_PAGES = /\.(?:markdown|mdown|mkdn?|asciidoc|adoc|textile|rst|org|creole|mediawiki|wiki|pod|rdoc)$/i;
+const FOREIGN_PAGES = /\.(?:markdown|mdown|mkdn?|mdx|asciidoc|adoc|textile|rst|org|creole|mediawiki|wiki|pod|rdoc)$/i;
 
 const readColumn = (title: string, index: number): Column => {
   if (index === 0) return "name";
@@ -19,7 +19,10 @@ const readColumn = (title: string, index: number): Column => {
   return /^(?:default|value)$/i.test(title) ? "default" : "free";
 };
 
-const createRow = (cells: readonly string[]) => `| ${cells.join(" | ")} |`.replace(/ {2,}/g, " ");
+/** The titles that say which kind of member the rows have. */
+const KIND_TITLES: Readonly<Record<string, Member["kind"]>> = { property: "property", method: "method", function: "method", signal: "signal", event: "signal", enum: "enum" };
+
+const createRow = (cells: readonly string[]) => `|${cells.map((cell) => (cell === "" ? " " : ` ${cell} `)).join("|")}|`;
 
 /** The name in the first cell of a row, such as `send` for `` `send(x, y)` ``. */
 const readRowName = (cell: string) => /^`?([\w$.-]+)/.exec(cell)?.[1] ?? cell;
@@ -44,6 +47,21 @@ const updateTable = (entry: Entry, token: Tokens.Table | null, missing: readonly
     }
   }
 
+  if (listed.length > 0 && !columns.includes("free")) {
+    problems.push("has no column that says what each part is");
+    columns.push("free");
+    titles.push("Description");
+  }
+
+  const [title = ""] = titles;
+  const kind = KIND_TITLES[title.toLowerCase().replace(/s$/, "")];
+  const other = kind && listed.find((member) => member.kind !== undefined && member.kind !== kind);
+
+  if (other) {
+    problems.push(`has the title ${title}, and ${other.name} is a ${other.kind}`);
+    titles[0] = "Name";
+  }
+
   const rows = (token?.rows ?? []).flatMap((row) => {
     const texts = row.map(({ text }) => text.replaceAll("|", "\\|"));
     const first = row[0]?.text ?? "";
@@ -60,7 +78,7 @@ const updateTable = (entry: Entry, token: Tokens.Table | null, missing: readonly
 
     return [
       columns.map((column, index) => {
-        const isNew = titles[index] !== token?.header[old]?.text;
+        const isNew = index > 0 && titles[index] !== token?.header[old]?.text;
         const before = isNew ? "" : (texts[old++] ?? "");
         const cell = createCell(member, column, before);
 
@@ -80,7 +98,7 @@ const updateTable = (entry: Entry, token: Tokens.Table | null, missing: readonly
   return { raw: [createRow(titles), createRow(titles.map(() => "---")), ...rows.map(createRow)].join("\n"), problems };
 };
 
-const updateCode = (language: string, code: string): string => `${FENCE}${language}\n${code}\n${FENCE}`;
+const updateCode = (language: string, code: string): string => `${FENCE}${language} ${GENERATED}\n${code}\n${FENCE}`;
 
 const listApiBlocks = (pages: readonly Page[]) => pages.flatMap((page) => page.sections.flatMap((section) => section.blocks.map((block) => ({ page, section, block }))));
 
@@ -177,35 +195,58 @@ export const checkVersions = ({ repository, pages, files }: Project): readonly s
 };
 
 /** Files that GitHub or a tool for writing code reads under these names. */
-const OTHER_DOCUMENTS = /^\.github\/|(?:^|\/)(?:README|CHANGELOG|CONTRIBUTING|CODE_OF_CONDUCT|SECURITY|SUPPORT|GOVERNANCE|LICENSE|NOTICE|AGENTS|CLAUDE)\.md$/i;
+const OTHER_DOCUMENTS = /^\.github\/|(?:^|\/)(?:README|CHANGELOG|CONTRIBUTING|CODE_OF_CONDUCT|SECURITY|SUPPORT|GOVERNANCE|LICENSE|NOTICE|AGENTS|CLAUDE)\.\w+$/i;
 
 /** A page outside the wiki has nobody who compares it with the code. */
 export const checkFiles = ({ paths, config }: Project): readonly string[] =>
-  [...paths].filter((path) => path.endsWith(".md") && !OTHER_DOCUMENTS.test(path) && !config.ignore?.some((pattern) => matchPath(path, pattern))).map((path) => `${path} belongs in the wiki, because nothing compares it with the code here`);
+  [...paths].filter((path) => (/\.md$/i.test(path) || FOREIGN_PAGES.test(path)) && !OTHER_DOCUMENTS.test(path) && !config.ignore?.some((pattern) => matchPath(path, pattern))).map((path) => `${path} belongs in the wiki, because nothing compares it with the code here`);
 
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+const decodeLink = (text: string) => {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+};
+
 export const checkLinks = ({ root, wikiFolder, repository, pages, wikiFiles, paths }: Project): readonly string[] => {
   const wiki = `https://github.com/${repository}/wiki`;
-  const blob = new RegExp(`^https://(?:github\\.com/${escape(repository)}/(?:blob|tree|raw)|raw\\.githubusercontent\\.com/${escape(repository)}(?:/refs/heads)?)/main/([^#?]+)`);
-  const hasPath = (path: string) => paths.has(path.replace(/\/$/, "")) || [...paths].some((other) => other.startsWith(`${path.replace(/\/$/, "")}/`));
+  const blob = new RegExp(`^https://(?:github\\.com/${escape(repository)}/(?:blob|tree|raw)|raw\\.githubusercontent\\.com/${escape(repository)}(?:/refs/heads)?)/main/([^#?]+)(?:\\?[^#]*)?(?:#(.*))?`);
+  const folders = new Set([...paths].flatMap((path) => path.split("/").slice(0, -1).map((_, index, parts) => parts.slice(0, index + 1).join("/"))));
+
+  const findAnchorProblem = (page: Page, anchor: string | undefined) => (anchor === undefined || page.anchors.has(decodeLink(anchor)) ? null : "no such section");
+
+  const findFileProblem = (link: string, anchor: string | undefined) => {
+    const path = posix.normalize(decodeLink(link)).replace(/\/$/, "");
+    const readme = pages.find(({ name }) => name === "README");
+
+    if (path !== "." && !paths.has(path) && !folders.has(path)) return "no such file in the repository";
+
+    return path === "README.md" && readme ? findAnchorProblem(readme, anchor) : null;
+  };
 
   const findProblem = (page: Page, link: string) => {
-    const file = blob.exec(link)?.[1];
+    const [, file, line] = blob.exec(link) ?? [];
 
-    if (file) return hasPath(decodeURIComponent(file)) ? null : "no such file in the repository";
+    if (file) return findFileProblem(file, line);
 
     const isWikiLink = link === wiki || link.startsWith(`${wiki}/`) || link.startsWith(`${wiki}#`);
 
-    if ((/^[a-z]+:/i.test(link) || link.startsWith("//")) && !isWikiLink) return null;
+    if ((/^[a-z][a-z+.-]*:/i.test(link) || link.startsWith("//")) && !isWikiLink) return null;
 
     const [path = "", anchor] = (isWikiLink ? link.slice(wiki.length).replace(/^\//, "") || "Home" : link).split("#");
-    const isReadme = page.name === "README" && !isWikiLink;
-    const target = path === "" ? page : isReadme ? undefined : pages.find(({ name }) => name !== "README" && name === decodeURIComponent(path));
 
-    if (!target) return existsSync(join(isReadme ? root : wikiFolder, decodeURIComponent(path))) && (isReadme ? hasPath(decodeURIComponent(path)) : !path.endsWith(".md")) ? null : "no such page";
+    if (path === "") return findAnchorProblem(page, anchor);
+    if (page.name === "README" && !isWikiLink) return existsSync(join(root, decodeLink(path))) ? findFileProblem(path, anchor) : "no such file in the repository";
 
-    return anchor === undefined || target.anchors.has(anchor) ? null : "no such section";
+    const name = posix.normalize(decodeLink(path));
+    const target = pages.find((other) => other.name !== "README" && other.name === name);
+
+    if (target) return findAnchorProblem(target, anchor);
+
+    return !/\.md$/i.test(name) && existsSync(join(wikiFolder, name)) ? null : "no such page";
   };
 
   return [

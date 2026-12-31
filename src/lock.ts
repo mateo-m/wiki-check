@@ -1,12 +1,14 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import type { Page } from "./pages.js";
+import type { Project } from "./project.js";
 import type { CodeSymbol } from "./symbols.js";
 import { createHashOf } from "./symbols.js";
 import type { Ties } from "./ties.js";
 
 export const LOCK_FILE = "wiki.lock.json";
+/** The settings decide what the check leaves out, so someone reads a change of them too. */
+export const CONFIG_FILE = "wiki.json";
 
 type Entry = { readonly text: string; readonly code: Readonly<Record<string, string>> };
 
@@ -18,22 +20,38 @@ export type Lock = {
 
 export const readLock = (root: string): Lock => {
   const file = join(root, LOCK_FILE);
-  const { wiki = "", sections = {} } = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Partial<Lock>) : {};
 
-  return { wiki, sections };
+  if (!existsSync(file)) return { wiki: "", sections: {} };
+  try {
+    const { wiki = "", sections = {} } = JSON.parse(readFileSync(file, "utf8")) as Partial<Lock>;
+
+    return { wiki, sections };
+  } catch (error) {
+    throw new Error(`${LOCK_FILE} is damaged. Take it from Git again with \`git checkout ${LOCK_FILE}\`. (${error instanceof Error ? error.message : error})`);
+  }
+};
+
+/** A stop in the middle leaves the old file, and not half of the new one. */
+export const writeWhole = (file: string, text: string) => {
+  const next = `${file}.new`;
+
+  writeFileSync(next, text);
+  renameSync(next, file);
 };
 
 export const writeLock = (root: string, { wiki, sections }: Lock) => {
   const sorted = Object.fromEntries(Object.entries(sections).sort(([a], [b]) => (a < b ? -1 : 1)));
 
-  writeFileSync(join(root, LOCK_FILE), `${JSON.stringify({ wiki, sections: sorted }, null, 1)}\n`);
+  writeWhole(join(root, LOCK_FILE), `${JSON.stringify({ wiki, sections: sorted }, null, 1)}\n`);
 };
 
 const listCode = ({ symbols, sections }: Ties, key: string) =>
-  Object.fromEntries([...(sections.get(key) ?? [])].sort().map((id) => [id, symbols.get(id)?.hash ?? ""]));
+  Object.fromEntries([...(sections.get(key)?.keys() ?? [])].sort().map((id) => [id, symbols.get(id)?.hash ?? ""]));
 
-export const createEntries = (pages: readonly Page[], ties: Ties): Readonly<Record<string, Entry>> =>
-  Object.fromEntries(pages.flatMap(({ sections }) => sections).filter(({ key }) => ties.sections.has(key)).map(({ key, text }) => [key, { text: createHashOf(text.trim()), code: listCode(ties, key) }]));
+export const createEntries = ({ pages, config }: Pick<Project, "pages" | "config">, ties: Ties): Readonly<Record<string, Entry>> => ({
+  [CONFIG_FILE]: { text: createHashOf(JSON.stringify(config)), code: {} },
+  ...Object.fromEntries(pages.flatMap(({ sections }) => sections).filter(({ key }) => ties.sections.has(key)).map(({ key, text }) => [key, { text: createHashOf(text.trim()), code: listCode(ties, key) }])),
+});
 
 export type Change = {
   readonly key: string;
@@ -50,7 +68,7 @@ export const listChanges = (old: Lock["sections"], now: Lock["sections"], symbol
 
   return [
     ...Object.entries(now).flatMap(([key, { text, code }]): readonly Change[] => {
-      const before = old[key];
+      const before = Object.hasOwn(old, key) ? old[key] : undefined;
 
       if (!before) return [{ key, kind: "new", hasNewText: true, changed: [], added: [], removed: [] }];
 
@@ -61,6 +79,6 @@ export const listChanges = (old: Lock["sections"], now: Lock["sections"], symbol
 
       return hasNewText || changed.length + added.length + removed.length > 0 ? [{ key, kind: "changed", hasNewText, changed, added, removed }] : [];
     }),
-    ...Object.keys(old).filter((key) => !now[key]).map((key): Change => ({ key, kind: "gone", hasNewText: true, changed: [], added: [], removed: [] })),
+    ...Object.keys(old).filter((key) => !Object.hasOwn(now, key)).map((key): Change => ({ key, kind: "gone", hasNewText: true, changed: [], added: [], removed: [] })),
   ];
 };

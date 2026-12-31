@@ -7,6 +7,7 @@ import type { SourceFile } from "./symbols.js";
 
 export type Member = {
   readonly name: string;
+  readonly kind?: "property" | "signal" | "method" | "enum";
   /** What the first cell of its row shows, such as `send(x, y, now)`. */
   readonly label: string;
   /** The text of the cell, such as `` `bool`, read-only ``. Empty when the code tells no type. */
@@ -28,17 +29,18 @@ export type Command = { readonly name: string; readonly usage: string };
 const IMPLICIT_DEFAULTS: Readonly<Record<string, string>> = { string: '""', int: "0", real: "0", double: "0", bool: "false" };
 const LITERAL = /^(?:-?[\d.]+|"[^"]*"|'[^']*'|true|false|null|undefined|[A-Z]\w*\.[A-Z]\w*|\(?\{\s*\}\)?|\[\s*\])$/;
 
-export const formatCode = (code: string) => (code === "" ? "" : `\`${code.replace(/\s+/g, " ").replaceAll("|", "\\|")}\``);
+export const formatCode = (code: string) => (code === "" ? "" : `\`${code.replace(/\s*\n\s*/g, " ").replaceAll("|", "\\|")}\``);
 
 const createQmlMember = ({ kind, name, type = "", modifiers = [], value, parameters = [] }: QmlMember): Member => {
-  if (kind !== "property") return { name, label: `${name}(${parameters.join(", ")})`, type: "", default: "" };
+  if (kind === "enum") return { name, kind, label: name, type: formatCode(`enum ${value}`), default: "" };
+  if (kind === "signal" || kind === "method") return { name, kind, label: `${name}(${parameters.join(", ")})`, type: "", default: "" };
 
   const isReadOnly = modifiers.includes("readonly");
   const isRequired = modifiers.includes("required");
   const known = value === undefined || type === "alias" ? (isRequired ? "" : (IMPLICIT_DEFAULTS[type] ?? "")) : isReadOnly && !LITERAL.test(value) ? "" : value;
 
   return {
-    ...{ name, label: name, default: formatCode(known.replace(/^\((\{\s*\})\)$/, "$1")) },
+    ...{ name, kind: "property", label: name, default: formatCode(known.replace(/^\((\{\s*\})\)$/, "$1")) },
     type: `${formatCode(type)}${isReadOnly ? ", read-only" : ""}${isRequired ? ", required" : ""}`,
   };
 };
@@ -66,7 +68,7 @@ const resolveAlias = (member: QmlMember, root: QmlObject): QmlMember => {
   return { ...member, type: type ?? "alias" };
 };
 
-const PUBLIC_KINDS = new Set(["property", "signal", "method"]);
+const PUBLIC_KINDS = new Set(["property", "signal", "method", "enum"]);
 
 /** The types that a `qmldir` gives to the apps, and the other types of the folder that they extend, because an app can use those members too. */
 const readQmlFolder = (files: Files, folder: string): readonly Entry[] => {
@@ -149,23 +151,27 @@ const readExports = (files: Files, root: string, path: string): readonly Entry[]
   // The compiler adds parts that nobody wrote, and other versions of it add other ones.
   const clean = (text: string) => text.replaceAll("<ArrayBufferLike>", "").replaceAll(/[,;] \}/g, " }").replace(/(\?: [^;,(){}]+?) \| undefined(?=[;,)])/g, "$1");
   const showType = (type: ts.Type) => clean(checker.typeToString(type, source, format));
-  const findWrittenType = (field: ts.Symbol) => {
+  const findWrittenType = (field: ts.Symbol, isOptional: boolean) => {
     const [declaration] = field.declarations ?? [];
 
     if (!declaration || !isOwn(declaration) || !ts.isPropertySignature(declaration) || !declaration.type) return undefined;
 
-    return printer.printNode(ts.EmitHint.Unspecified, declaration.type, declaration.getSourceFile()).replaceAll(/[,;] \}/g, " }").replace(/^\s*\|\s*/, "").replace(/\s*\| undefined$/, "").replaceAll(" | undefined", (part, at: number, whole: string) => (/\?: [^;]*$/.test(whole.slice(0, at)) ? "" : part));
+    return printer.printNode(ts.EmitHint.Unspecified, declaration.type, declaration.getSourceFile()).replaceAll(/[,;] \}/g, " }").replace(/^\s*\|\s*/, "").replace(isOptional ? /\s*\| undefined$/ : /$^/, "").replaceAll(" | undefined", (part, at: number, whole: string) => (/\?: [^;]*$/.test(whole.slice(0, at)) ? "" : part));
   };
 
+  /** Users cannot reach the private members of a class. */
+  const isVisible = ({ name, declarations = [] }: ts.Symbol) =>
+    !name.startsWith("__#") && !declarations.some((declaration) => ts.getCombinedModifierFlags(declaration) & (ts.ModifierFlags.Private | ts.ModifierFlags.Protected));
+
   const readFields = (type: ts.Type): readonly Member[] =>
-    type.getProperties().map((field) => {
+    type.getProperties().filter(isVisible).map((field) => {
       const isOptional = (field.flags & ts.SymbolFlags.Optional) !== 0;
       const fieldType = checker.getTypeOfSymbolAtLocation(field, source);
       const known = field.declarations?.map((declaration) => defaults.get(checker.getSymbolAtLocation((declaration as ts.PropertySignature).name) ?? field)).find((value) => value !== undefined);
 
       return {
         ...{ name: field.name, label: field.name, default: formatCode(known ?? "") },
-        type: `${formatCode(findWrittenType(field) ?? showType(isOptional ? checker.getNonNullableType(fieldType) : fieldType))}${isOptional ? ", optional" : ""}`,
+        type: `${formatCode(findWrittenType(field, isOptional) ?? showType(isOptional ? checker.getNonNullableType(fieldType) : fieldType))}${isOptional ? ", optional" : ""}`,
       };
     });
 
@@ -197,6 +203,30 @@ const readExports = (files: Files, root: string, path: string): readonly Entry[]
     ts.forEachChild(node, followTypes);
   };
 
+  /** `new Timer(limit: number)`, the static members and then the others. */
+  const readClass = (name: string, symbol: ts.Symbol): readonly Member[] => {
+    const type = checker.getTypeOfSymbolAtLocation(symbol, source);
+
+    for (const declaration of symbol.declarations ?? []) {
+      if (!ts.isClassDeclaration(declaration)) continue;
+      for (const member of declaration.members) if (!(ts.getCombinedModifierFlags(member) & (ts.ModifierFlags.Private | ts.ModifierFlags.Protected))) ts.forEachChild(member, (node) => (ts.isBlock(node) ? undefined : followTypes(node)));
+    }
+
+    return [
+      ...type.getConstructSignatures().map((signature) => ({ name: "constructor", label: `new ${name}${clean(checker.signatureToString(signature, source, format | ts.TypeFormatFlags.WriteArrowStyleSignature)).replace(/ => [^]*$/, "")}`, type: "", default: "" })),
+      ...readFields(type).filter((member) => member.name !== "prototype").map((member) => ({ ...member, label: `${name}.${member.name}` })),
+      ...readFields(checker.getDeclaredTypeOfSymbol(symbol)),
+    ];
+  };
+
+  const readEnum = (symbol: ts.Symbol): readonly Member[] =>
+    [...(symbol.exports?.values() ?? [])].flatMap((member) => {
+      const [declaration] = member.declarations ?? [];
+      const value = declaration && ts.isEnumMember(declaration) ? checker.getConstantValue(declaration) : undefined;
+
+      return [{ name: member.name, label: member.name, type: "", default: formatCode(value === undefined ? "" : JSON.stringify(value)) }];
+    });
+
   const readFunction = (name: string, file: string, type: ts.Type) => {
     const signatures = type.getCallSignatures();
 
@@ -226,9 +256,12 @@ const readExports = (files: Files, root: string, path: string): readonly Entry[]
     }
   };
 
-  for (const exported of checker.getExportsOfModule(module)) {
-    queue.push({ name: exported.name, symbol: exported.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(exported) : exported });
-  }
+  const exported = new Map(checker.getExportsOfModule(module).map((item) => [item.name, item.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(item) : item]));
+
+  // `export type { Timer }` of a class gives its type, and nobody can make a new one with it.
+  const typeOnly = new Set(checker.getExportsOfModule(module).filter((item) => item.declarations?.some((declaration) => ts.isTypeOnlyImportOrExportDeclaration(declaration))).map(({ name }) => name));
+
+  for (const [name, symbol] of exported) queue.push({ name, symbol });
 
   // The functions come first, because they hold the defaults of the types.
   const types: typeof queue = [];
@@ -237,8 +270,8 @@ const readExports = (files: Files, root: string, path: string): readonly Entry[]
     const { name, symbol } = next;
     const file = findPath(symbol);
 
-    if (!(symbol.flags & ts.SymbolFlags.Value)) {
-      if (types.some((other) => other.symbol === symbol)) continue;
+    if (!(symbol.flags & ts.SymbolFlags.Value) || typeOnly.has(name)) {
+      if (types.some((other) => other.symbol === symbol && (other.name === name || !exported.has(name)))) continue;
       types.push(next);
       for (const declaration of symbol.declarations ?? []) followTypes(declaration);
       continue;
@@ -248,7 +281,9 @@ const readExports = (files: Files, root: string, path: string): readonly Entry[]
     const type = checker.getTypeOfSymbolAtLocation(symbol, source);
 
     if (type.getCallSignatures().length > 0) readFunction(name, file, type);
-    else if (symbol.flags & ts.SymbolFlags.Class) entries.set(name, { name, file, signature: null, members: readFields(checker.getDeclaredTypeOfSymbol(symbol)) });
+    else if (symbol.flags & ts.SymbolFlags.Class) entries.set(name, { name, file, signature: null, members: readClass(name, symbol) });
+    else if (symbol.flags & ts.SymbolFlags.Enum) entries.set(name, { name, file, signature: null, members: readEnum(symbol) });
+    else if (symbol.flags & ts.SymbolFlags.ValueModule) throw new Error(`${path} exports the namespace ${name}, and wiki-check cannot describe one. Export its parts.`);
     else entries.set(name, { name, file, members: [], signature: `${name}: ${showType(type)}` });
   }
 

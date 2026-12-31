@@ -19,4 +19,4 @@ export const load = (root: string, wikiFolder: string): Loaded => {
 export const listProblems = ({ project, api, ties }: Loaded) => [...updatePages(project, api).problems, ...ties.problems, ...checkLinks(project), ...checkVersions(project), ...checkFiles(project)];
 
 /** Lists the sections that someone must read. */
-export const listPending = ({ project, ties }: Loaded) => listChanges(readLock(project.root).sections, createEntries(project.pages, ties), ties.symbols);
+export const listPending = ({ project, ties }: Loaded) => listChanges(readLock(project.root).sections, createEntries(project, ties), ties.symbols);

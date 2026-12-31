@@ -31,6 +31,8 @@ export type Section = {
 
 export type Page = {
   readonly name: string;
+  /** Its place on the disk. */
+  readonly file: string;
   readonly sections: readonly Section[];
   readonly anchors: ReadonlySet<string>;
   /** The page as pieces of text that make up the whole. */
@@ -65,7 +67,7 @@ const readTokens = (tokens: Token[]) => {
     if (token.type === "codespan") codes.push(decode((token as Tokens.Codespan).text));
     else if (token.type === "link" || token.type === "image") links.push((token as Tokens.Link).href);
     else if (token.type === "code") examples.push({ code: `${(token as Tokens.Code).text}\n`, language: (token as Tokens.Code).lang?.trim().split(/\s+/)[0]?.toLowerCase() ?? "", above });
-    else if (token.type === "html") for (const [, link = ""] of token.raw.matchAll(/\b(?:href|src|srcset)="([^"]+)"/g)) links.push(link);
+    else if (token.type === "html") for (const [, double = "", single = "", bare = ""] of token.raw.matchAll(/\b(?:href|src|srcset)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"'>]+))/gi)) links.push(decode(double || single || bare));
     else if (token.type === "text" && !("tokens" in token && token.tokens)) {
       const { text } = token as Tokens.Text;
 
@@ -78,11 +80,12 @@ const readTokens = (tokens: Token[]) => {
   return { codes, links, prose: decode(prose.join(" ")), examples };
 };
 
-/** A signature or a type starts with its name, and the text of a command with its usage. */
-const isGeneratedCode = (name: string, code: string) =>
-  /^usage:/i.test(code) || new RegExp(`^(?:(?:abstract |declare )*(?:type|interface|enum|class) )?${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w$])`).test(code);
+/** The word behind the language of a block that `write` made. Without it, the block belongs to the person who wrote the page. */
+export const GENERATED = "generated";
 
-export const readPage = (name: string, source: string): Page => {
+const isGeneratedCode = ({ lang = "" }: Tokens.Code) => lang.trim().split(/\s+/).includes(GENERATED);
+
+export const readPage = (name: string, source: string, file = ""): Page => {
   const text = source.replaceAll("\r\n", "\n");
   const tokens = lexer(text);
   const parts = tokens.map(({ raw }) => raw);
@@ -132,7 +135,7 @@ export const readPage = (name: string, source: string): Page => {
             const next = own.findIndex((other, place) => place > index && other.type !== "space");
             const found = own[next];
             // An example can follow the marker, and nothing may write over it.
-            const isBlock = found?.type === "table" || (found?.type === "code" && isGeneratedCode(value, (found as Tokens.Code).text));
+            const isBlock = found?.type === "table" || (found?.type === "code" && isGeneratedCode(found as Tokens.Code));
 
             blocks.push({ name: value, token: isBlock ? (found as Tokens.Table) : null, part: from + (isBlock ? next : index) });
           }
@@ -160,5 +163,5 @@ export const readPage = (name: string, source: string): Page => {
     })
     .filter(({ text: own }, index) => index > 0 || own.trim() !== "");
 
-  return { name, sections, anchors, parts };
+  return { name, file, sections, anchors, parts };
 };

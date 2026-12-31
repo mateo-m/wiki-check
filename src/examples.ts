@@ -2,6 +2,8 @@ import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import ts from "typescript";
 
+import type { Api } from "./api.js";
+import { addNameChecks, addScriptCheck } from "./names.js";
 import type { Example, Page } from "./pages.js";
 import type { Project } from "./project.js";
 import { findPython } from "./symbols.js";
@@ -108,13 +110,17 @@ const findOwnModules = ({ root, files }: Project) => {
   );
 };
 
+/** Puts the examples of a page in one folder under the names that the page gives them, so they can import each other. */
 const checkTypes = (examples: readonly Located[], folder: string, project: Project) => {
   const files = new Map<string, Located>();
   const whole = new Map<string, string>();
 
   for (const [index, example] of examples.entries()) {
-    const file = join(folder, `example-${index}.${example.language}`).replaceAll("\\", "/");
-    const isPart = !isWhole(example.code);
+    const named = join(folder, "ts", example.page, example.file ?? `example-${index}.${example.language}`);
+    const file = (files.has(named.replaceAll("\\", "/")) || !named.startsWith(join(folder, "ts", example.page)) ? join(folder, "ts", `${example.page}-${index}`, basename(named)) : named).replaceAll("\\", "/");
+    const isPart = !isWhole(example.code) && !ts.isExternalModule(ts.createSourceFile(file, example.code, ts.ScriptTarget.ESNext));
+
+    mkdirSync(dirname(file), { recursive: true });
 
     if (!isPart) whole.set(example.page, example.code);
     // A part goes on where the last whole example of its page ends.
@@ -144,7 +150,8 @@ const findRunner = () => {
 const toUrl = (path: string) => `file:///${path.replaceAll("\\", "/").replace(/^\//, "")}`;
 
 /** Opens each example in Qt. Examples with a file name share a folder, so they can use each other. */
-const checkQml = async (examples: readonly Located[], folder: string, { root, config }: Project): Promise<readonly string[]> => {
+const checkQml = async (examples: readonly Located[], folder: string, { root, config }: Project, api: Api): Promise<readonly string[]> => {
+  const external = Object.values(config.external ?? {}).flat();
   const { header = "import QtQuick 2.15", folders = {}, standIns, values = {} } = config.examples ?? {};
   const tests: { tag: string; file: string }[] = [];
   const places = new Map<string, string>();
@@ -166,14 +173,13 @@ const checkQml = async (examples: readonly Located[], folder: string, { root, co
     prepared.add(own);
     mkdirSync(own, { recursive: true });
     places.set(toUrl(join(own, name)), place);
-    writeFileSync(join(own, name), isScript ? code : addValues(completeQml(code, header), values, usedValues));
 
     const opened = isScript ? `Opened${index}.qml` : name;
+    const isWorker = isScript && /\bWorkerScript\b/.test(code);
 
+    writeFileSync(join(own, name), isScript ? addScriptCheck(code, place, external, isWorker ? "worker" : ending === "mjs" ? "module" : "script") : addValues(addNameChecks(completeQml(code, header), place, api, external), values, usedValues));
     if (isScript) {
-      const isWorker = /\bWorkerScript\b/.test(code);
-
-      writeFileSync(join(own, opened), `import QtQuick 2.15\n${isWorker ? "" : `import "${name}" as Example\n`}Item { ${isWorker ? `WorkerScript { source: "${name}" }` : "property var parts: Example"} }\n`);
+      writeFileSync(join(own, opened), `import QtQuick 2.15\n${isWorker ? "" : `import "${name}" as Example\n`}Item { ${isWorker ? `WorkerScript { source: "${name}" }` : "Component.onCompleted: Example.wikiCheck()"} }\n`);
     }
     tests.push({ tag: place, file: toUrl(join(own, opened)) });
   }
@@ -220,7 +226,7 @@ const checkQml = async (examples: readonly Located[], folder: string, { root, co
 
 const NAMES: Readonly<Record<string, string>> = { typescript: "ts", javascript: "js", mjs: "js", py: "python" };
 
-export const checkExamples = async (project: Project): Promise<ExampleReport> => {
+export const checkExamples = async (project: Project, api: Api): Promise<ExampleReport> => {
   const { config, pages, files } = project;
   const examples = pages.flatMap((page: Page) =>
     page.sections.flatMap(({ key, examples: own }) => own.map((example, index): Located => ({ ...example, language: NAMES[example.language] ?? example.language, page: page.name, place: `${key}, example ${index + 1}` }))),
@@ -244,7 +250,7 @@ export const checkExamples = async (project: Project): Promise<ExampleReport> =>
 
     try {
       if (typed.length > 0) problems.push(...checkTypes(typed, folder, project));
-      if (opened.length > 0) problems.push(...(await checkQml(opened, folder, project)));
+      if (opened.length > 0) problems.push(...(await checkQml(opened, folder, project, api)));
     } finally {
       rmSync(folder, { recursive: true, force: true });
     }

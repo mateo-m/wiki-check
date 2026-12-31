@@ -1,7 +1,7 @@
 import { type Token, tokenize } from "./tokens.js";
 
 export type QmlMember = {
-  readonly kind: "property" | "signal" | "method" | "binding" | "object" | "other";
+  readonly kind: "property" | "signal" | "method" | "enum" | "binding" | "object" | "other";
   readonly name: string;
   readonly start: number;
   readonly tokens: readonly Token[];
@@ -9,11 +9,12 @@ export type QmlMember = {
   readonly modifiers?: readonly string[];
   /** The code after the colon, as it is in the file. */
   readonly value?: string;
+  /** As they are in the file, such as `int count` in a signal. */
   readonly parameters?: readonly string[];
   readonly child?: QmlObject;
 };
 
-export type QmlObject = { readonly type: string; readonly id: string | null; readonly members: readonly QmlMember[] };
+export type QmlObject = { readonly type: string; readonly id: string | null; /** The place behind the open bracket. */ readonly open: number; readonly members: readonly QmlMember[] };
 
 const OPEN = new Set(["{", "(", "["]);
 const CLOSE = new Set(["}", ")", "]"]);
@@ -86,6 +87,7 @@ export const parseQml = (text: string): { readonly header: readonly Token[]; rea
     }
 
     const head = tokens.slice(start, position);
+    const open = tokens[position]?.end ?? text.length;
 
     position++;
 
@@ -99,7 +101,7 @@ export const parseQml = (text: string): { readonly header: readonly Token[]; rea
 
     const id = members.find(({ kind, name }) => kind === "binding" && name === "id");
 
-    return { type, id: id?.value ?? null, members: members.filter((member) => member !== id), head: [...head, ...(id?.tokens ?? [])], target };
+    return { type, open, id: id?.value ?? null, members: members.filter((member) => member !== id), head: [...head, ...(id?.tokens ?? [])], target };
   };
 
   const readValue = (start: number) => {
@@ -171,7 +173,7 @@ export const parseQml = (text: string): { readonly header: readonly Token[]; rea
         const open = position;
 
         skipBrackets();
-        parameters.push(...splitParameters(tokens.slice(open + 1, position - 1), kind));
+        parameters.push(...splitParameters(tokens.slice(open + 1, position - 1)).map((part) => text.slice(part[0]?.start, part.at(-1)?.end)));
       }
       if (kind === "method") {
         while (position < tokens.length && peek() !== "{") position++;
@@ -187,9 +189,12 @@ export const parseQml = (text: string): { readonly header: readonly Token[]; rea
 
       position += isEnum ? 2 : 3;
       if (!isEnum) return readChild(start, name);
+
+      const open = tokens[position]?.start;
+
       skipBrackets();
 
-      return { kind: "other", name, start: place, tokens: finish() };
+      return { kind: "enum", name, start: place, tokens: finish(), value: text.slice(open, tokens[position - 1]?.end) };
     }
 
     if (isObjectAhead()) return readChild(start, null);
@@ -232,8 +237,7 @@ export const parseQml = (text: string): { readonly header: readonly Token[]; rea
   return { header: [...before, ...head, ...tokens.slice(position)], root };
 };
 
-/** The names of the parameters. A signal gives the type first, a function gives it after a colon. */
-const splitParameters = (tokens: readonly Token[], kind: "signal" | "method"): readonly string[] => {
+const splitParameters = (tokens: readonly Token[]): readonly (readonly Token[])[] => {
   const parts: Token[][] = [[]];
   let depth = 0;
 
@@ -243,11 +247,5 @@ const splitParameters = (tokens: readonly Token[], kind: "signal" | "method"): r
     else parts.at(-1)?.push(token);
   }
 
-  return parts.flatMap((part) => {
-    const words = part.filter(({ text }) => WORD.test(text));
-    const isTyped = part.some(({ text }) => text === ":");
-    const name = kind === "signal" && !isTyped ? words.at(-1) : words[0];
-
-    return name ? [part[0]?.text === "..." ? `...${name.text}` : name.text] : [];
-  });
+  return parts.filter((part) => part.length > 0);
 };

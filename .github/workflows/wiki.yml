@@ -1,13 +1,17 @@
 name: Wiki
+
 on:
   push:
     branches: [main]
   gollum:
+
 permissions:
-  contents: write
-concurrency: wiki
+  contents: read
+
+concurrency: wiki-${{ github.event_name }}
+
 jobs:
-  publish:
+  edits:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -18,9 +22,27 @@ jobs:
           path: .wiki
           fetch-depth: 0
       - run: |
-          tested=$(jq -r .wiki wiki.lock.json)
-          if ! git -C .wiki merge-base --is-ancestor HEAD "$tested"; then
+          if ! git -C .wiki merge-base --is-ancestor HEAD "$(jq -r .wiki wiki.lock.json)"; then
             echo "::error::The wiki has edits that nobody has accepted. Pull them into .wiki, run wiki-check check and wiki-check accept, and commit wiki.lock.json."
             exit 1
           fi
-          git -C .wiki push origin "$tested:refs/heads/$(git -C .wiki branch --show-current)"
+
+  check:
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: [edits, check]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository }}.wiki
+          path: .wiki
+          fetch-depth: 0
+      # Git refuses this push when someone edited the wiki since the first job.
+      - run: git -C .wiki push origin "$(jq -r .wiki wiki.lock.json):refs/heads/$(git -C .wiki branch --show-current)"

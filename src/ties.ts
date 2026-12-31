@@ -2,17 +2,19 @@ import { basename, posix } from "node:path";
 
 import type { Api, Command, Entry } from "./api.js";
 import type { Config } from "./config.js";
-import type { Page, Section } from "./pages.js";
-import { type Project, isLayoutPage, matchPath } from "./project.js";
+import type { Section } from "./pages.js";
+import { type Project, isLayoutPage, matchPart, matchPath } from "./project.js";
 import type { CodeFile, CodeSymbol } from "./symbols.js";
 import { tokenize } from "./tokens.js";
-import { findCallProblem, splitWords } from "./usage.js";
+import { findCallProblem, readCall, splitCommands, splitWords } from "./usage.js";
 
 /** Which code each section is about. */
 export type Ties = {
   readonly symbols: ReadonlyMap<string, CodeSymbol>;
-  /** The symbols of each section, by its key. */
-  readonly sections: ReadonlyMap<string, ReadonlySet<string>>;
+  /** The symbols of each section, by its key, and why each one is there. */
+  readonly sections: ReadonlyMap<string, ReadonlyMap<string, string>>;
+  /** The other sections about code that uses these symbols, the nearest ones first. */
+  readonly listFurther: (ids: readonly string[]) => readonly string[];
   readonly problems: readonly string[];
   /** The code words of each section that no rule could compare with the code. */
   readonly free: ReadonlyMap<string, readonly string[]>;
@@ -53,7 +55,8 @@ const listExternal = ({ external = {} }: Config) => Object.values(external).flat
 const createLookup = (project: Project, code: readonly CodeFile[], api: Api) => {
   const isIgnored = (path: string) => project.config.ignore?.some((pattern) => matchPath(path, pattern)) ?? false;
   const all = code.flatMap(({ symbols }) => symbols);
-  const ignored = new Set(all.filter(({ file }) => isIgnored(file)));
+  const isIgnoredPart = ({ id, file }: CodeSymbol) => isIgnored(file) || (project.config.ignore?.some((pattern) => matchPart(id, pattern)) ?? false);
+  const ignored = new Set(all.filter(isIgnoredPart));
   const byFile = group(all, ({ file }) => [file]);
   // A value in a data file has a short name that says nothing, such as the `publish` of `jobs.publish`.
   const byName = group(all, (symbol) => (symbol.isCode ? [removeCount(symbol.name), getLast(removeCount(symbol.name)), getOwnName(symbol)] : [symbol.name]).filter((name) => name !== ""));
@@ -145,7 +148,7 @@ const createLookup = (project: Project, code: readonly CodeFile[], api: Api) => 
 
   const isKnownWord = (word: string) => byWord.has(word) || byLiteral.has(word) || byName.has(word);
 
-  return { all, byName, byWord, byLiteral, entries, aliases, external, usedExternal, getFileSymbols, listMember, listEntry, isExternal, listCommand, isKnownWord, listOnlyIgnored, listLinked, pick, isIgnored, findInTexts };
+  return { all, byName, byWord, byLiteral, entries, aliases, external, usedExternal, getFileSymbols, listMember, listEntry, isExternal, listCommand, isKnownWord, listOnlyIgnored, listLinked, pick, isIgnored, isIgnoredPart, findInTexts };
 };
 
 type Lookup = ReturnType<typeof createLookup>;
@@ -167,6 +170,11 @@ const findName = (lookup: Lookup, name: string, scope: readonly Entry[], tied: R
     if (file || owner) {
       const member = rest[0] ?? "";
       const symbols = file ? getFileSymbols(file).filter((symbol) => getOwnName(symbol) === member) : owner?.members.some((other) => other.name === member) ? listMember(owner, member) : (byName.get(`${head}.${member}`) ?? []);
+
+      // The type of a member is not known here, so the rest of the chain needs at least a name that exists.
+      const unknown = rest.slice(1).find((word) => !isKnownWord(word) && !isExternal(word) && !LANGUAGE_NAMES.has(word));
+
+      if (symbols.length > 0 && unknown) return { symbols: [], problem: `the code has no ${unknown}` };
 
       return symbols.length > 0 ? { symbols } : { symbols: [], problem: `${owner ? owner.name : head} has no ${member}` };
     }
@@ -201,17 +209,12 @@ const findName = (lookup: Lookup, name: string, scope: readonly Entry[], tied: R
 };
 
 const findCall = (api: Api, lookup: Lookup, line: string): Finding | null => {
-  const words = splitWords(line);
-  const [first = "", second = "", third = ""] = words;
-  const isRunner = /^(?:bunx|npx|uvx)$/.test(first);
-  const isScript = /^(?:bun|npm|pnpm|yarn)$/.test(first) && second === "run";
-  const name = isRunner ? second : isScript ? third : first;
+  const { name, args, isScript } = readCall(line);
   const command = api.commands.find((other) => other.name === name);
-  const scripts = lookup.byName.get(`scripts.${third}`)?.filter(({ file }) => basename(file) === "package.json") ?? [];
+  const scripts = isScript ? (lookup.byName.get(`scripts.${name}`)?.filter(({ file }) => basename(file) === "package.json") ?? []) : [];
 
-  if (isScript && third !== "" && scripts.length === 0 && !command) return { symbols: [], problem: `package.json has no script ${third}` };
+  if (isScript && name !== "" && scripts.length === 0 && !command) return { symbols: [], problem: `package.json has no script ${name}` };
 
-  const args = words.slice(isScript ? 3 : isRunner ? 2 : 1);
   const target = command ?? (isScript ? api.commands.find((other) => scripts.some(({ literals }) => [...literals].some((text) => new RegExp(`(?:^|\\s|/)${other.name}$`).test(text)))) : undefined);
 
   if (!target) return scripts.length > 0 ? { symbols: scripts } : null;
@@ -308,15 +311,6 @@ const SHELLS = new Set(["sh", "bash", "shell", "console", "powershell", "bat", "
 
 export const isShell = (language: string) => SHELLS.has(language);
 
-/** The commands of an example, without comments and with continued lines in one piece. */
-const listLines = (code: string) =>
-  code
-    .replace(/[\\^`]\n\s*/g, " ")
-    .split("\n")
-    .flatMap((line) => line.replace(/^\s*(?:\$|>|PS>)\s+/, "").replace(/(?:^|\s)#.*$/, "").split(/\s+(?:&&|\|\||;|\|)\s+/))
-    .map((line) => line.trim().replace(/^(?:[A-Z_][A-Z0-9_]*=\S+\s+)+/, ""))
-    .filter((line) => line !== "");
-
 /** The commands in a workflow of GitHub. */
 const listRuns = (code: string): readonly string[] => {
   const find = (value: unknown): readonly string[] =>
@@ -349,26 +343,26 @@ const createReferences = (code: readonly CodeFile[]) => {
   };
 };
 
-/** A sidebar needs no code. When it names some, it counts as every other page. */
-const listSections = (pages: readonly Page[]) =>
-  pages.flatMap(({ name, sections }) => (isLayoutPage(name) ? sections.filter(({ codes, examples }) => codes.length + examples.length > 0) : sections));
-
 export const tieSections = (project: Project, code: readonly CodeFile[], api: Api): Ties => {
   const { config } = project;
   const lookup = createLookup(project, code, api);
   const exampleFiles = new Set(project.pages.flatMap((page) => page.sections.flatMap(({ examples }) => examples.flatMap(({ file }) => (file ? [file, posix.basename(file)] : [])))));
   const symbols = new Map(lookup.all.map((symbol) => [symbol.id, symbol]));
-  const direct = new Map<string, Set<CodeSymbol>>();
+  const direct = new Map<string, ReadonlyMap<CodeSymbol, string>>();
   const free = new Map<string, readonly string[]>();
   const problems: string[] = [];
-  const sections = listSections(project.pages);
+  const sections = project.pages.flatMap((page) => page.sections);
 
   const readTitle = (title: string) => /^([\w$.-]+)/.exec(title)?.[1] ?? "";
 
-  const tie = (section: Section, shown: ReadonlySet<string>) => {
+  const tie = (section: Section, shown: ReadonlySet<string>, isLayout: boolean) => {
     const tied = new Set<CodeSymbol>();
-    const add = (found: readonly CodeSymbol[]) => {
-      for (const symbol of found) tied.add(symbol);
+    const reasons = new Map<CodeSymbol, string>();
+    const add = (found: readonly CodeSymbol[], reason: string) => {
+      for (const symbol of found) {
+        if (!tied.has(symbol)) reasons.set(symbol, reason);
+        tied.add(symbol);
+      }
     };
     const names = [...section.path.slice(1).map(readTitle), ...section.blocks.map(({ name }) => name)];
     const scope = [...new Set(names.flatMap((name) => api.entries.filter((entry) => entry.name === name || entry.name.startsWith(`${name}.`))))];
@@ -377,36 +371,37 @@ export const tieSections = (project: Project, code: readonly CodeFile[], api: Ap
       if (mark === "none") continue;
 
       const files = code.filter(({ path }) => matchPath(path, mark));
-      const found = files.length > 0 ? files.flatMap((file) => file.symbols) : (lookup.byName.get(mark) ?? []);
+      const parts = lookup.all.filter(({ id }) => matchPart(id, mark));
+      const found = parts.length > 0 ? parts : files.length > 0 ? files.flatMap((file) => file.symbols.filter((symbol) => lookup.isIgnored(file.path) || !lookup.isIgnoredPart(symbol))) : (lookup.byName.get(mark) ?? []);
 
       if (found.length === 0) problems.push(`${section.key}: the marker names ${mark}, and the code has no such file or name`);
-      add(found);
+      add(found, "a marker");
     }
     for (const { name, token } of section.blocks) {
       const entry = lookup.entries.get(name);
       const command = api.commands.find((other) => other.name === name);
 
-      if (command) add(lookup.listCommand(command));
+      if (command) add(lookup.listCommand(command), "a marker");
       if (!entry) continue;
-      add(lookup.listEntry(entry));
-      if (token?.type === "table") add(entry.members.filter(({ label }) => token.rows.some(([cell]) => cell?.text === `\`${label}\``)).flatMap((member) => lookup.listMember(entry, member.name)));
+      add(lookup.listEntry(entry), "a marker");
+      if (token?.type === "table") add(entry.members.filter(({ label }) => token.rows.some(([cell]) => cell?.text === `\`${label}\``)).flatMap((member) => lookup.listMember(entry, member.name)), "its table");
     }
 
     // A marker decides. The names in the section are still compared with the code, and they add nothing.
     const isOutside = section.marks?.includes("none") ?? false;
-    const marked = section.marks?.some((mark) => mark !== "none") ? new Set(tied) : null;
+    const marked = section.marks?.some((mark) => mark !== "none") ? new Map(reasons) : null;
     const title = section.path.length > 1 ? readTitle(section.path.at(-1) ?? "") : "";
     const titled = lookup.entries.get(title);
 
-    if (titled) add(lookup.listEntry(titled));
+    if (titled) add(lookup.listEntry(titled), "its title");
     for (const { language, code: text } of section.examples) {
-      if (!isShell(language)) add(findUsed(lookup, text));
+      if (!isShell(language)) add(findUsed(lookup, text), "an example");
       if (isShell(language) || /^ya?ml$/.test(language)) {
-        for (const line of isShell(language) ? listLines(text) : listRuns(text).flatMap(listLines)) {
+        for (const line of isShell(language) ? splitCommands(text) : listRuns(text).flatMap(splitCommands)) {
           const found = findCall(api, lookup, line);
 
           if (found?.problem) problems.push(`${section.key}: \`${line}\` is wrong, ${found.problem}`);
-          add(found?.symbols ?? []);
+          add(found?.symbols ?? [], `the command \`${line}\``);
         }
       }
     }
@@ -414,7 +409,7 @@ export const tieSections = (project: Project, code: readonly CodeFile[], api: Ap
     for (const link of section.links) {
       const [, path] = /(?:\/(?:blob|tree)\/main\/)([^#?]+)/.exec(link) ?? (/^[a-z]+:|^#/i.test(link) ? [] : [link, link.split("#")[0]]);
 
-      add(path ? lookup.listLinked(path.replace(/\/$/, "")) : []);
+      add(path ? lookup.listLinked(path.replace(/\/$/, "")) : [], "a link");
     }
 
     const unclear: string[] = [];
@@ -432,7 +427,7 @@ export const tieSections = (project: Project, code: readonly CodeFile[], api: Ap
         const found = answer.problem && exampleFiles.has(text) ? NOTHING : answer;
 
         if (!isLast) {
-          if (found.symbols.length === 1 || project.paths.has(text)) add(found.symbols);
+          if (found.symbols.length === 1 || project.paths.has(text)) add(found.symbols, `\`${text}\``);
           continue;
         }
         const [, name = ""] = CHAIN.exec(text) ?? [];
@@ -441,16 +436,16 @@ export const tieSections = (project: Project, code: readonly CodeFile[], api: Ap
         if (found.problem) problems.push(`${section.key}: \`${text}\` is wrong, ${found.problem}`);
         else if (hidden.length > 0) problems.push(`${section.key}: \`${text}\` is wrong, only ${hidden[0]} has it, and wiki.json ignores that file. Name the file too, if the section is about it.`);
         if (found.isFree) unclear.push(text);
-        add(found.symbols);
+        add(found.symbols, `\`${text}\``);
       }
     }
-    if (!isOutside) add(findNumbers(lookup, `${section.prose} ${section.codes.join(" ")}`, tied));
+    if (!isOutside) add(findNumbers(lookup, `${section.prose} ${section.codes.join(" ")}`, tied), "a number in the text");
 
-    if (tied.size === 0 && section.marks === null && section.text.trim() !== "") {
+    if (!isLayout && tied.size === 0 && section.marks === null && section.text.trim() !== "") {
       problems.push(`${section.key} names no code, so nothing tells when it is out of date. Add <!-- code: a file or a name -->, or <!-- code: none -->.`);
     }
     if (isOutside && section.codes.some((text) => lookup.entries.has(text))) problems.push(`${section.key} has <!-- code: none -->, and it names ${section.codes.filter((text) => lookup.entries.has(text)).join(", ")}`);
-    direct.set(section.key, marked ?? (isOutside ? new Set() : tied));
+    direct.set(section.key, marked ?? (isOutside ? new Map() : reasons));
     free.set(section.key, unclear);
   };
 
@@ -458,24 +453,24 @@ export const tieSections = (project: Project, code: readonly CodeFile[], api: Ap
     // A name that an example of the page declares needs no other place.
     const shown = new Set(page.sections.flatMap(({ examples }) => examples.flatMap(({ code: text }) => tokenize(text).map((token) => token.text))));
 
-    for (const section of page.sections) if (sections.includes(section)) tie(section, shown);
+    for (const section of page.sections) tie(section, shown, isLayoutPage(page.name));
   }
 
-  const { isIgnored } = lookup;
+  const { isIgnored, isIgnoredPart } = lookup;
   const findReferences = createReferences(code.filter(({ path }) => !isIgnored(path)));
-  const described = new Set([...direct.values()].flatMap((tied) => [...tied]));
+  const described = new Set([...direct.values()].flatMap((tied) => [...tied.keys()]));
   const covered = new Set(described);
-  const all = new Map<string, ReadonlySet<CodeSymbol>>();
+  const all = new Map<string, ReadonlyMap<CodeSymbol, string>>();
 
   /** A section is also about the code behind it that no section names. A change there can change what the section says. */
-  const addBehind = (key: string, from: readonly CodeSymbol[]) => {
-    const found = new Set([...(all.get(key) ?? []), ...from]);
-    const queue = [...from];
+  const addBehind = (key: string, from: ReadonlyMap<CodeSymbol, string>) => {
+    const found = new Map([...from, ...(all.get(key) ?? [])]);
+    const queue = [...from.keys()];
 
     for (let symbol = queue.pop(); symbol; symbol = queue.pop()) {
       for (const other of findReferences(symbol)) {
         if (found.has(other) || described.has(other)) continue;
-        found.add(other);
+        found.set(other, `used by ${symbol.name}`);
         covered.add(other);
         queue.push(other);
       }
@@ -483,27 +478,51 @@ export const tieSections = (project: Project, code: readonly CodeFile[], api: Ap
     all.set(key, found);
   };
 
-  for (const [key, tied] of direct) addBehind(key, [...tied]);
+  for (const [key, tied] of direct) addBehind(key, tied);
 
   // Nothing names the handlers and the inner objects of a QML type, or the inside of a command, so they belong to the section with its table.
-  const homesOf = [...api.entries, ...api.commands.flatMap((command) => [...new Set(lookup.listCommand(command).map(({ file }) => file))].map((file) => ({ name: command.name, file })))];
+  // In a file with several of them, only a person can say whose part it is.
+  const homes = [...api.entries, ...api.commands.flatMap((command) => [...new Set(lookup.listCommand(command).map(({ file }) => file))].map((file) => ({ name: command.name, file })))];
 
-  for (const { name, file } of homesOf) {
+  for (const [file, own] of group(homes, (home) => [home.file])) {
+    const names = new Set(own.map(({ name }) => name.split(".")[0]));
     const rest = code.find(({ path }) => path === file)?.symbols.filter((symbol) => symbol.isCode && !covered.has(symbol)) ?? [];
-    const homes = sections.filter(({ blocks }) => blocks.some((block) => block.name === name));
+    const [name = ""] = names;
 
-    if (homes.length === 0) continue;
-    for (const symbol of rest) covered.add(symbol);
-    for (const { key } of homes) addBehind(key, rest);
+    if (names.size > 1 || rest.length === 0) continue;
+    for (const { key, blocks } of sections) {
+      if (!blocks.some((block) => block.name === name || block.name.startsWith(`${name}.`))) continue;
+      for (const symbol of rest) covered.add(symbol);
+      addBehind(key, new Map(rest.map((symbol) => [symbol, `in the file of ${name}`])));
+    }
   }
 
   for (const { path, symbols: own } of code) {
-    const missing = isIgnored(path) ? [] : own.filter((symbol) => symbol.isCode && !covered.has(symbol));
+    const missing = own.filter((symbol) => !covered.has(symbol) && !isIgnoredPart(symbol));
 
-    if (missing.length > 0) problems.push(`No section is about ${missing.map((symbol) => (symbol.id === path ? "the file itself" : symbol.name)).join(", ")} in ${path}. Add <!-- code: ${path} --> to one, or add the file to ignore in wiki.json.`);
+    if (missing.length === 0) continue;
+
+    const names = missing.map((symbol) => (symbol.id === path ? "the file itself" : symbol.name)).join(", ");
+    const marker = missing.length === own.length || missing.length > 3 || missing.some((symbol) => symbol.id === path) ? path : missing.map(({ id }) => id).join(", ");
+
+    problems.push(`No section is about ${names} in ${path}. Add <!-- also code: ${marker} --> to one, or add the file to ignore in wiki.json.`);
   }
-  for (const pattern of config.ignore ?? []) if (!code.some(({ path }) => matchPath(path, pattern))) problems.push(`wiki.json ignores ${pattern}, and no file matches it`);
+  for (const pattern of config.ignore ?? []) if (!code.some(({ path, symbols: own }) => matchPath(path, pattern) || own.some(({ id }) => matchPart(id, pattern)))) problems.push(`wiki.json ignores ${pattern}, and no file matches it`);
   for (const name of lookup.external) if (!lookup.usedExternal.has(name)) problems.push(`wiki.json lists ${name} in external, and no page needs it`);
 
-  return { symbols, sections: new Map([...all].map(([key, found]) => [key, new Set([...found].map(({ id }) => id))])), problems, free };
+  const listFurther = (ids: readonly string[]) => {
+    const users = group(lookup.all.flatMap((symbol) => findReferences(symbol).map((used) => ({ symbol, used }))), ({ used }) => [used.id]);
+    const found = new Set(ids);
+    const keys = new Set<string>();
+
+    // The loop also reaches the symbols that it adds.
+    for (const id of found) {
+      for (const [key, tied] of direct) if ([...tied.keys()].some((symbol) => symbol.id === id)) keys.add(key);
+      for (const { symbol } of users.get(id) ?? []) found.add(symbol.id);
+    }
+
+    return [...keys].filter((key) => !ids.some((id) => [...(all.get(key)?.keys() ?? [])].some((symbol) => symbol.id === id)));
+  };
+
+  return { symbols, sections: new Map([...all].map(([key, found]) => [key, new Map([...found].map(([{ id }, reason]) => [id, reason]))])), listFurther, problems, free };
 };

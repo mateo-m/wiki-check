@@ -13,7 +13,13 @@
     }
   ],
   "ignore": [
-    "tests"
+    "tests",
+    "tsconfig.json",
+    "tsconfig.build.json",
+    "package.json#devDependencies"
+  ],
+  "internal": [
+    "readConfig"
   ],
   "external": {
     "Git": [
