@@ -56,12 +56,15 @@ const readTokens = (tokens: Token[]) => {
   const codes: string[] = [];
   const links: string[] = [];
   const prose: string[] = [];
-  const examples: { code: string; language: string }[] = [];
+  const examples: { code: string; language: string; above: string }[] = [];
+  let above = "";
 
   walkTokens(tokens, (token) => {
+    // A list holds its texts and examples in one token.
+    if (token.type === "paragraph" || token.type === "list_item" || (token.type === "text" && "tokens" in token)) above = token.type === "list_item" ? "" : token.raw;
     if (token.type === "codespan") codes.push(decode((token as Tokens.Codespan).text));
     else if (token.type === "link" || token.type === "image") links.push((token as Tokens.Link).href);
-    else if (token.type === "code") examples.push({ code: `${(token as Tokens.Code).text}\n`, language: (token as Tokens.Code).lang?.trim().split(/\s+/)[0]?.toLowerCase() ?? "" });
+    else if (token.type === "code") examples.push({ code: `${(token as Tokens.Code).text}\n`, language: (token as Tokens.Code).lang?.trim().split(/\s+/)[0]?.toLowerCase() ?? "", above });
     else if (token.type === "html") for (const [, link = ""] of token.raw.matchAll(/\b(?:href|src|srcset)="([^"]+)"/g)) links.push(link);
     else if (token.type === "text" && !("tokens" in token && token.tokens)) {
       const { text } = token as Tokens.Text;
@@ -145,8 +148,8 @@ export const readPage = (name: string, source: string): Page => {
 
         const inner = readTokens([token]);
 
-        for (const { code, language } of inner.examples) {
-          examples.push({ language, code, file: before.match(/[\w.-]+\.\w+(?=`)/g)?.findLast((word) => word.replace(/\.[cm]([jt]s)$/, ".$1").endsWith(`.${language}`)) ?? null });
+        for (const { code, language, above } of inner.examples) {
+          examples.push({ language, code, file: (above || before).match(/[\w./-]+\.\w+(?=`)/g)?.findLast((word) => word.replace(/\.[cm]([jt]s)$/, ".$1").endsWith(`.${language}`)) ?? null });
         }
         if (token.type !== "space") before = token.raw;
       }

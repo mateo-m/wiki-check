@@ -1,5 +1,5 @@
 {
- "wiki": "df270bb75dfdf7430915ddbd1d39209e546f44a9",
+ "wiki": "5f2b5601a030c17006b5a1f7055ba5321a1a2403",
  "sections": {
   "Changes-and-CI": {
    "text": "6b4af6f5a7d9",
@@ -91,7 +91,7 @@
     "src/ties.ts#createLookup": "e525dd26deca",
     "src/ties.ts#createReferences": "3c74f8ecfe34",
     "src/ties.ts#findCall": "6a07d726e738",
-    "src/ties.ts#findCode": "2892e632d547",
+    "src/ties.ts#findCode": "ecbf19e0b7b1",
     "src/ties.ts#findName": "18d41d7d6e98",
     "src/ties.ts#findNumbers": "1e3e916b793d",
     "src/ties.ts#findUsed": "04e3eb03014d",
@@ -104,7 +104,7 @@
     "src/ties.ts#listRuns": "d94e0b25a128",
     "src/ties.ts#listSections": "20849bf32602",
     "src/ties.ts#removeCount": "ff39ffc98e32",
-    "src/ties.ts#tieSections": "f77c77cede21"
+    "src/ties.ts#tieSections": "f8306d89468f"
    }
   },
   "Commands#write": {
@@ -126,7 +126,7 @@
     "src/compare.ts#readColumn": "27ad8d300f2f",
     "src/compare.ts#readRowName": "d64e83c3f83a",
     "src/compare.ts#updateCode": "cdffcdd0d14b",
-    "src/compare.ts#updatePages": "5e0fbf0fecba",
+    "src/compare.ts#updatePages": "737a23f8b453",
     "src/compare.ts#updateTable": "768d759e30fd",
     "src/project.ts#runGit": "6f3b14578a2d"
    }
@@ -150,11 +150,14 @@
    }
   },
   "Configuration#apisource": {
-   "text": "c892586dec79",
+   "text": "5922b63aa666",
    "code": {
     "package.json#name": "5fe9a8e9ca34",
     "package.json#type": "51b03279c071",
+    "src/api.ts#Answer": "992414c4f080",
+    "src/api.ts#createQmlMember": "7ee36dc1580b",
     "src/api.ts#readApi": "10267db24738",
+    "src/api.ts#readInventory": "83e3cf44d349",
     "src/api.ts#readQmlFolder": "fba626b4245a",
     "src/config.ts#ApiSource": "c3e110d9769f",
     "src/ties.ts#createLookup": "e525dd26deca",
@@ -319,7 +322,7 @@
     "src/ties.ts#createLookup": "e525dd26deca",
     "src/ties.ts#createReferences": "3c74f8ecfe34",
     "src/ties.ts#findCall": "6a07d726e738",
-    "src/ties.ts#findCode": "2892e632d547",
+    "src/ties.ts#findCode": "ecbf19e0b7b1",
     "src/ties.ts#findName": "18d41d7d6e98",
     "src/ties.ts#findNumbers": "1e3e916b793d",
     "src/ties.ts#findUsed": "04e3eb03014d",
@@ -332,7 +335,7 @@
     "src/ties.ts#listRuns": "d94e0b25a128",
     "src/ties.ts#listSections": "20849bf32602",
     "src/ties.ts#removeCount": "ff39ffc98e32",
-    "src/ties.ts#tieSections": "f77c77cede21"
+    "src/ties.ts#tieSections": "f8306d89468f"
    }
   },
   "Home": {
@@ -364,7 +367,7 @@
   "How-it-works#what-it-compares": {
    "text": "1999d91f719c",
    "code": {
-    "src/api.ts#Answer": "6401c7c30a0b",
+    "src/api.ts#Answer": "992414c4f080",
     "src/api.ts#Api": "a2bda589e7f6",
     "src/api.ts#Command": "7e4beabe4ca3",
     "src/api.ts#Entry": "a1018247f7ad",
@@ -380,7 +383,7 @@
     "src/api.ts#readApi": "10267db24738",
     "src/api.ts#readCommand": "2ec1815dabf5",
     "src/api.ts#readExports": "02a31418bf63",
-    "src/api.ts#readInventory": "f1074894a541",
+    "src/api.ts#readInventory": "83e3cf44d349",
     "src/api.ts#readQmlFolder": "fba626b4245a",
     "src/api.ts#readScript": "daa8e5624b4d",
     "src/api.ts#resolveAlias": "f3b4ba746be2",
@@ -401,7 +404,7 @@
     "src/compare.ts#readColumn": "27ad8d300f2f",
     "src/compare.ts#readRowName": "d64e83c3f83a",
     "src/compare.ts#updateCode": "cdffcdd0d14b",
-    "src/compare.ts#updatePages": "5e0fbf0fecba",
+    "src/compare.ts#updatePages": "737a23f8b453",
     "src/compare.ts#updateTable": "768d759e30fd",
     "src/examples.ts#ExampleReport": "8240fb883bd8",
     "src/examples.ts#Located": "4629eb7733e5",
@@ -527,7 +530,7 @@
     "src/ties.ts#createLookup": "e525dd26deca",
     "src/ties.ts#createReferences": "3c74f8ecfe34",
     "src/ties.ts#findCall": "6a07d726e738",
-    "src/ties.ts#findCode": "2892e632d547",
+    "src/ties.ts#findCode": "ecbf19e0b7b1",
     "src/ties.ts#findName": "18d41d7d6e98",
     "src/ties.ts#findNumbers": "1e3e916b793d",
     "src/ties.ts#findUsed": "04e3eb03014d",
@@ -540,7 +543,7 @@
     "src/ties.ts#listRuns": "d94e0b25a128",
     "src/ties.ts#listSections": "20849bf32602",
     "src/ties.ts#removeCount": "ff39ffc98e32",
-    "src/ties.ts#tieSections": "f77c77cede21",
+    "src/ties.ts#tieSections": "f8306d89468f",
     "src/tokens.ts#BEFORE_PATTERN": "d6c0ec9964aa",
     "src/tokens.ts#NUMBER": "88cac18df17f",
     "src/tokens.ts#OPERATOR": "5bf8fde90322",
@@ -591,7 +594,7 @@
     "src/ties.ts#createLookup": "e525dd26deca",
     "src/ties.ts#createReferences": "3c74f8ecfe34",
     "src/ties.ts#findCall": "6a07d726e738",
-    "src/ties.ts#findCode": "2892e632d547",
+    "src/ties.ts#findCode": "ecbf19e0b7b1",
     "src/ties.ts#findName": "18d41d7d6e98",
     "src/ties.ts#findNumbers": "1e3e916b793d",
     "src/ties.ts#findUsed": "04e3eb03014d",
@@ -604,7 +607,7 @@
     "src/ties.ts#listRuns": "d94e0b25a128",
     "src/ties.ts#listSections": "20849bf32602",
     "src/ties.ts#removeCount": "ff39ffc98e32",
-    "src/ties.ts#tieSections": "f77c77cede21"
+    "src/ties.ts#tieSections": "f8306d89468f"
    }
   },
   "Pages": {
@@ -643,9 +646,9 @@
     "src/pages.ts#createAnchor": "7b475cb0b89a",
     "src/pages.ts#decode": "ce65d139f0aa",
     "src/pages.ts#isGeneratedCode": "694e1d7d8e9c",
-    "src/pages.ts#readPage": "1ce7d6236cbf",
+    "src/pages.ts#readPage": "3ea64ab013fc",
     "src/pages.ts#readPlain": "91a13a5091ee",
-    "src/pages.ts#readTokens": "3dc87b8c48ad"
+    "src/pages.ts#readTokens": "61f262746887"
    }
   },
   "Pages#names": {
@@ -664,7 +667,7 @@
     "src/ties.ts#createLookup": "e525dd26deca",
     "src/ties.ts#createReferences": "3c74f8ecfe34",
     "src/ties.ts#findCall": "6a07d726e738",
-    "src/ties.ts#findCode": "2892e632d547",
+    "src/ties.ts#findCode": "ecbf19e0b7b1",
     "src/ties.ts#findName": "18d41d7d6e98",
     "src/ties.ts#findNumbers": "1e3e916b793d",
     "src/ties.ts#findUsed": "04e3eb03014d",
@@ -677,11 +680,11 @@
     "src/ties.ts#listRuns": "d94e0b25a128",
     "src/ties.ts#listSections": "20849bf32602",
     "src/ties.ts#removeCount": "ff39ffc98e32",
-    "src/ties.ts#tieSections": "f77c77cede21"
+    "src/ties.ts#tieSections": "f8306d89468f"
    }
   },
   "Pages#tables": {
-   "text": "d95271b1500c",
+   "text": "cb13bd6e8641",
    "code": {
     "src/compare.ts#Column": "a75dc68fdce2",
     "src/compare.ts#FENCE": "687d66fe3acd",
@@ -699,7 +702,7 @@
     "src/compare.ts#readColumn": "27ad8d300f2f",
     "src/compare.ts#readRowName": "d64e83c3f83a",
     "src/compare.ts#updateCode": "cdffcdd0d14b",
-    "src/compare.ts#updatePages": "5e0fbf0fecba",
+    "src/compare.ts#updatePages": "737a23f8b453",
     "src/compare.ts#updateTable": "768d759e30fd"
    }
   },

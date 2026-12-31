@@ -244,6 +244,7 @@ describe("a wrong page", () => {
     ["a wrong usage text", ".wiki/Library.md", "       clock stop\n", "", "the usage text of clock"],
     ["an unknown option in a sentence", ".wiki/Types.md", "`Hand.start`", "`--title`", "no command has the option --title"],
     ["a command that does not exist", ".wiki/Types.md", "`Hand.start`", "`clock begin`", "`clock begin` is wrong"],
+    ["an unknown option next to one that the code reads itself", ".wiki/Types.md", "`Hand.start`", "`--levels=2`", "no command has the option --levels"],
     ["an unknown option in an example", ".wiki/Library.md", "--name Paris", "--title Paris", "is wrong, clock"],
     ["a script that does not exist", ".wiki/Library.md", "bun run wind", "bun run unwind", "package.json has no script unwind"],
     ["a name that the code does not have", ".wiki/Types.md", "`Hand.start`", "`Hans`", "`Hans` is wrong, the code has no such name"],
@@ -274,6 +275,25 @@ describe("a wrong page", () => {
     write("CHANGELOG.md", "");
     expect(listProblems(read())).toEqual(["docs/more.md belongs in the wiki, because nothing compares it with the code here"]);
   });
+});
+
+test("an option that the code reads itself is right, and ties its section to that code", () => {
+  change("qml/time.js", "now + 40", 'now + find("--level=")');
+  change(".wiki/Types.md", "`Hand.start`", "`Hand.start` and `--level=2`");
+  expect(listProblems(read()).join("\n")).not.toContain("--level");
+});
+
+test("an example can be a file in a folder", () => {
+  change(".wiki/Home.md", "the hand](Types#hand)", "the hand](Types#hand)\n\n1. Write `tools/build.ts`:\n\n\t```ts\n\texport const a = 1;\n\t```\n");
+  change(".wiki/Types.md", "`Hand.start`", "`Hand.start`, `build.ts` and `tools/build.ts`");
+  expect(listProblems(read()).join("\n")).not.toContain("build.ts");
+});
+
+test("a type that adds nothing to the type that it extends needs only its marker", () => {
+  change("qml/qmldir", "Hand 1.0 Hand.qml\n", "Hand 1.0 Hand.qml\nWatch 1.0 Watch.qml\n");
+  write("qml/Watch.qml", "import QtQuick 2.15\nText { text: \"12\" }\n");
+  change(".wiki/Types.md", "## Time", "## Watch\n\n<!-- api: Watch -->\n\nShows the time.\n\n## Time");
+  expect(listProblems(read())).toEqual([]);
 });
 
 test("a name that only a test has is right in a section about this test", () => {

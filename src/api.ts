@@ -282,7 +282,7 @@ const readCommand = (words: readonly string[], name: string, root: string): Comm
   return { name, usage };
 };
 
-type Answer = { readonly name: string; readonly file: string; readonly members: readonly { readonly name: string; readonly label?: string; readonly type?: string; readonly default?: string }[] };
+type Answer = { readonly name: string; readonly file: string; readonly members: readonly { readonly name: string; readonly label?: string; readonly type?: string; readonly default?: string; readonly isRequired?: boolean }[] };
 
 /** The answer of a program that lists its parts as JSON, for a surface that this package cannot read. */
 const readInventory = (command: readonly string[], root: string): readonly Entry[] => {
@@ -292,7 +292,7 @@ const readInventory = (command: readonly string[], root: string): readonly Entry
 
   return (JSON.parse(stdout) as readonly Answer[]).map(({ name, file, members }) => ({
     ...{ name, file, signature: null },
-    members: members.map((member) => ({ name: member.name, label: member.label ?? member.name, type: formatCode(member.type ?? ""), default: formatCode(member.default ?? "") })),
+    members: members.map((member) => ({ name: member.name, label: member.label ?? member.name, type: `${formatCode(member.type ?? "")}${member.isRequired ? ", required" : ""}`, default: formatCode(member.default ?? "") })),
   }));
 };
 

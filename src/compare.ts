@@ -96,7 +96,9 @@ export const updatePages = ({ config, pages }: Project, { entries, commands }: A
     const parts = texts.get(page.name) ?? [];
     const old = parts[part] ?? "";
 
-    parts[part] = token ? `${raw}${/\n*$/.exec(old)?.[0] ?? ""}` : `${old.trimEnd()}\n${raw}\n${part === parts.length - 1 ? "" : "\n"}`;
+    const hasGap = part === parts.length - 1 || parts[part + 1]?.startsWith("\n");
+
+    parts[part] = token ? `${raw}${/\n*$/.exec(old)?.[0] ?? ""}` : `${old.trimEnd()}\n${raw}\n${hasGap ? "" : "\n"}`;
   };
 
   const names = new Set(entries.flatMap(({ name, members }) => [name, ...members.map((member) => `${name}.${member.name}`)]));
@@ -135,6 +137,9 @@ export const updatePages = ({ config, pages }: Project, { entries, commands }: A
       }
       continue;
     }
+
+    // The type changes only what the type that it extends has. The marker then stands alone.
+    if (members.length === 0 && own.every(({ block }) => block.token === null)) continue;
 
     const tables = own.map(({ block }) => (block.token?.type === "table" ? block.token : null));
     const shown = new Set(tables.flatMap((table) => table?.rows.flatMap(([cell]) => findMember(entry, cell?.text ?? "")?.name ?? []) ?? []));

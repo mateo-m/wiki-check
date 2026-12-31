@@ -237,6 +237,11 @@ const findCode = (project: Project, api: Api, lookup: Lookup, code: string, scop
 
     if (owners.length > 0) return { symbols: owners.flatMap(lookup.listCommand) };
 
+    // A program without a usage text reads its options itself, such as `--level=`.
+    const readers = [option, `${option}=`].flatMap((name) => lookup.byLiteral.get(name) ?? []);
+
+    if (readers.length > 0) return { symbols: lookup.pick(readers, tied) };
+
     return api.commands.length > 0 ? { symbols: [], problem: `no command has the option ${option}` } : FREE;
   }
 
@@ -351,7 +356,7 @@ const listSections = (pages: readonly Page[]) =>
 export const tieSections = (project: Project, code: readonly CodeFile[], api: Api): Ties => {
   const { config } = project;
   const lookup = createLookup(project, code, api);
-  const exampleFiles = new Set(project.pages.flatMap((page) => page.sections.flatMap(({ examples }) => examples.flatMap(({ file }) => file ?? []))));
+  const exampleFiles = new Set(project.pages.flatMap((page) => page.sections.flatMap(({ examples }) => examples.flatMap(({ file }) => (file ? [file, posix.basename(file)] : [])))));
   const symbols = new Map(lookup.all.map((symbol) => [symbol.id, symbol]));
   const direct = new Map<string, Set<CodeSymbol>>();
   const free = new Map<string, readonly string[]>();
@@ -420,9 +425,11 @@ export const tieSections = (project: Project, code: readonly CodeFile[], api: Ap
         const isCommand = api.commands.some(({ name }) => text === name || text.startsWith(`${name} `));
 
         // Names of other products are no mistake here.
-        if ((isOutside && !isCommand && !lookup.entries.has(text)) || (exampleFiles.has(text) && !project.paths.has(text))) continue;
+        if (isOutside && !isCommand && !lookup.entries.has(text)) continue;
 
-        const found = findCode(project, api, lookup, text, scope, tied);
+        const answer = findCode(project, api, lookup, text, scope, tied);
+        // The name of an example can also be a name that the code reads, such as `manifest.json`.
+        const found = answer.problem && exampleFiles.has(text) ? NOTHING : answer;
 
         if (!isLast) {
           if (found.symbols.length === 1 || project.paths.has(text)) add(found.symbols);
