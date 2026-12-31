@@ -39,7 +39,7 @@ Item {
 }
 `,
   "qml/time.js": ".pragma library\nfunction read(now) { return now; }\n",
-  "src/index.ts": `export type Clock = { readonly name: string; readonly zone?: string | undefined };
+  "src/index.ts": `export type Clock = { readonly name: string; readonly zone?: string | undefined; readonly labels?: Readonly<Record<string, string>> };
 export const createClock = (clock: Clock) => clock.name;
 export const folder: string = "qml";
 `,
@@ -60,6 +60,7 @@ createClock({ name: folder });
 | --- | --- | --- |
 | \`name\` | \`string\` | The name. |
 | \`zone\` | \`string\`, optional | The zone. |
+| \`labels\` | \`Record<string, string>\`, optional | The labels. |
 
 ## The command
 

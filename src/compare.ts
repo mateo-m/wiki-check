@@ -26,7 +26,7 @@ const findOwner = (section: Section, entries: readonly Entry[]) => {
 };
 
 const normalizeType = (type: string) =>
-  type.replace(/\breadonly /g, "").replace(/\s*\|\s*undefined/g, "").replace(/[\s;\\]/g, "");
+  type.replace(/\breadonly /g, "").replace(/^Readonly<(.*)>$/, "$1").replace(/\s*\|\s*undefined/g, "").replace(/[\s;\\]/g, "");
 
 const compareRow = (row: Row, member: Member, section: Section) => {
   const problems: string[] = [];
