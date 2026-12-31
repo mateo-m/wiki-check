@@ -257,7 +257,8 @@ const parseData = ({ path, text }: SourceFile): unknown => {
 };
 
 /** A dot in a key does not mean a key inside another one. */
-const quoteKey = (key: string) => (/^[\w$-]+$/.test(key) ? key : JSON.stringify(key));
+/** The name of a key in a path such as `scripts."test:qml"`. */
+export const quoteKey = (key: string) => (/^[\w$-]+$/.test(key) ? key : JSON.stringify(key));
 
 /** The line of a key, or of a key inside it. It is only for the reader, so the first text that fits is enough. */
 const findKeyLine = (text: string, keys: readonly string[]) => {

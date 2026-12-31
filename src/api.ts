@@ -57,15 +57,15 @@ const getFile = (files: Files, path: string) => {
 
 const listObjects = (object: QmlObject): readonly QmlObject[] => [object, ...object.members.flatMap(({ child }) => (child ? listObjects(child) : []))];
 
-/** Gives an alias the type of its target, when the same file declares the target. */
+/** Gives an alias the type and the default of its target, when the same file declares the target. */
 const resolveAlias = (member: QmlMember, root: QmlObject): QmlMember => {
   if (member.type !== "alias") return member;
 
   const [id, name] = (member.value ?? "").split(".");
   const target = listObjects(root).find((object) => object.id === id);
-  const type = name === undefined ? target?.type : target?.members.find((other) => other.kind === "property" && other.name === name)?.type;
+  const property = target?.members.find((other) => other.kind === "property" && other.name === name);
 
-  return { ...member, type: type ?? "alias" };
+  return { ...member, type: (name === undefined ? target?.type : property?.type) ?? "alias", value: property?.value };
 };
 
 const PUBLIC_KINDS = new Set(["property", "signal", "method", "enum"]);

@@ -8,7 +8,7 @@ export type QmlMember = {
   readonly type?: string;
   readonly modifiers?: readonly string[];
   /** The code after the colon, as it is in the file. */
-  readonly value?: string;
+  readonly value?: string | undefined;
   /** As they are in the file, such as `int count` in a signal. */
   readonly parameters?: readonly string[];
   readonly child?: QmlObject;

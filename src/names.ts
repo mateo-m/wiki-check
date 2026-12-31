@@ -75,10 +75,13 @@ const createProbes = (place: string, { names, members }: Free, external: readonl
 
   return [
     ...[...names].filter((name) => !isAllowed(name)).map((name) => `try { ${name}; } catch (e) { ${warn(`${name} is not defined`)}; }`),
-    // Only an object of Qt always shows it as `Type(0x…)` and has all its members from the start.
     ...[...members].filter((name) => !isAllowed(name)).map((name) => {
-      const [owner, member] = name.split(".");
+      const [owner = "", member = ""] = name.split(".");
 
+      // `root.Window.window` uses the type `Window`, and `root` does not list it.
+      if (/^\P{Lu}/u.test(owner) && /^\p{Lu}/u.test(member)) return `try { ${member}; } catch (e) { ${warn(`${member} is not defined`)}; }`;
+
+      // Only an object of Qt always shows it as `Type(0x…)` and has all its members from the start.
       return `try { if (/^\\w+\\(0x/.test(String(${owner})) && !(${JSON.stringify(member)} in ${owner})) ${warn(`${owner} has no ${member}`)}; } catch (e) {}`;
     }),
   ].join(" ");

@@ -4,7 +4,7 @@ import type { Api, Command, Entry } from "./api.js";
 import type { Config } from "./config.js";
 import type { Section } from "./pages.js";
 import { type Project, isLayoutPage, matchPart, matchPath } from "./project.js";
-import type { CodeFile, CodeSymbol } from "./symbols.js";
+import { type CodeFile, type CodeSymbol, quoteKey } from "./symbols.js";
 import { tokenize } from "./tokens.js";
 import { findCallProblem, readCall, splitCommands, splitWords } from "./usage.js";
 
@@ -208,10 +208,10 @@ const findName = (lookup: Lookup, name: string, scope: readonly Entry[], tied: R
   return name.length > 3 && findInTexts(name).length > 0 ? NOTHING : { symbols: [], problem: "the code has no such name" };
 };
 
-const findCall = (api: Api, lookup: Lookup, line: string): Finding | null => {
+const findCall = (api: Api, lookup: Lookup, line: string, isMention = false): Finding | null => {
   const { name, args, isScript } = readCall(line);
   const command = api.commands.find((other) => other.name === name);
-  const scripts = isScript ? (lookup.byName.get(`scripts.${name}`)?.filter(({ file }) => basename(file) === "package.json") ?? []) : [];
+  const scripts = isScript ? (lookup.byName.get(`scripts.${quoteKey(name)}`)?.filter(({ file }) => basename(file) === "package.json") ?? []) : [];
 
   if (isScript && name !== "" && scripts.length === 0 && !command) return { symbols: [], problem: `package.json has no script ${name}` };
 
@@ -219,7 +219,7 @@ const findCall = (api: Api, lookup: Lookup, line: string): Finding | null => {
 
   if (!target) return scripts.length > 0 ? { symbols: scripts } : null;
 
-  const problem = findCallProblem(target, args);
+  const problem = findCallProblem(target, args, isMention);
   const symbols = [...scripts, ...lookup.listCommand(target)];
 
   return problem ? { symbols, problem: `${target.name} ${problem}` } : { symbols };
@@ -230,7 +230,7 @@ const findCode = (project: Project, api: Api, lookup: Lookup, code: string, scop
 
   if (lookup.isExternal(text)) return NOTHING;
 
-  const call = findCall(api, lookup, text);
+  const call = findCall(api, lookup, text, true);
 
   if (call && (/\s/.test(text) || api.commands.some(({ name }) => name === text))) return call;
 

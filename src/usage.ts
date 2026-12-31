@@ -139,8 +139,8 @@ export const readCall = (line: string): Call => {
   return { name: isPath ? (name.split("/").at(-1) ?? "").replace(/\.(?:exe|cmd)$/, "") : name, args: words.slice(start + (runner && words[start + 1] === "--" ? 2 : 1)), isScript: false };
 };
 
-/** Compares a call with the usage text of the command. Returns `null` when one form of the usage fits. */
-export const findCallProblem = (command: Command, args: readonly string[]): string | null => {
+/** Compares a call with the usage text of the command. Returns `null` when one form of the usage fits. A sentence can name a subcommand without what it needs, as in "Run `qml-ota check`". */
+export const findCallProblem = (command: Command, args: readonly string[], isMention = false): string | null => {
   const isHelp = args.length === 0 || args.some((arg) => /^(?:--help|-h|--version)$/.test(arg) && command.usage.includes(arg));
 
   if (isHelp) return null;
@@ -153,6 +153,7 @@ export const findCallProblem = (command: Command, args: readonly string[]): stri
   const problems = (same.length > 0 ? same : forms).map((form) => findProblemOf(form, plain));
 
   if (problems.includes(null)) return null;
+  if (isMention && same.length > 0 && !plain.some((arg) => arg.startsWith("-")) && problems.some((problem) => problem?.startsWith("needs "))) return null;
 
   return problems.find((problem) => problem?.startsWith("has no option")) ?? problems[0] ?? "has no usage line";
 };

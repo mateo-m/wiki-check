@@ -11,7 +11,7 @@ import { matchPath, runGit } from "../src/project.js";
 
 const FILES = {
   "package.json": JSON.stringify({
-    ...{ name: "clock", version: "1.2.0", type: "module", exports: "./src/index.ts", scripts: { wind: "bun src/cli.ts" } },
+    ...{ name: "clock", version: "1.2.0", type: "module", exports: "./src/index.ts", scripts: { wind: "bun src/cli.ts", "wind:all": "bun src/cli.ts" } },
     repository: { url: "git+ssh://git@github.com/someone/clock.git" },
   }),
   "wiki.json": JSON.stringify({
@@ -275,6 +275,12 @@ test("the section after a change names the line of a setting", () => {
   expect(run("check").output).toContain("server.port changed (settings.yml:3)");
 });
 
+test("an alias has the type and the default of its target", () => {
+  change("qml/Hand.qml", "    Item { property int inside: 6 }", "    property alias depth: core.inside\n    Item { id: core; property int inside: 6 }");
+  run("write");
+  expect(readText(".wiki/Types.md")).toContain("| `depth` | `int` | `6` |");
+});
+
 describe("a wrong page", () => {
   test.each<[string, FileName, string, string, string]>([
     ["an invented property", ".wiki/Types.md", "| `tint`", "| `shade` | `int` | `0` | x |\n| `tint`", "has `shade`, and the code does not"],
@@ -371,6 +377,22 @@ test("a name that only a test has is right in a section about this test", () => 
   expect(listProblems(read())).toEqual([]);
 });
 
+test.each(["`clock make`", "`bun run wind:all`", "`clock make --name <name>`"])("a sentence can name %s", (call) => {
+  change(".wiki/Library.md", "bun run wind", `${call.slice(1, -1)}`);
+  change(".wiki/Types.md", "`Hand.start`", call);
+  expect(listProblems(read()).filter((problem) => problem.startsWith("Types"))).toEqual([]);
+});
+
+test("a sentence with an option needs the whole call", () => {
+  change(".wiki/Types.md", "`Hand.start`", "`clock make --zone UTC`");
+  expect(listProblems(read()).join("\n")).toContain("clock needs --name");
+});
+
+test("an example can use an attached type", async () => {
+  change(".wiki/Types.md", "## Time", "```qml\nimport QtQuick 2.15\nimport QtQuick.Window 2.15\n\nItem { id: hand; property var place: hand.Window.window; property var ready: Loader.Ready }\n```\n\n## Time");
+  expect((await checkExamplesOf(read())).problems).toEqual([]);
+});
+
 describe("a wrong example", () => {
   test.each<[string, FileName, string, string, string]>([
     ["TypeScript with a wrong field", ".wiki/Library.md", 'size: "big"', 'depth: "big"', "'depth' does not exist"],
@@ -380,6 +402,7 @@ describe("a wrong example", () => {
     ["a name in a handler that runs later", ".wiki/Types.md", "## Time", "```qml\nTimer { interval: 100; running: true; onTriggered: absent.fire() }\n```\n\n## Time", "absent is not defined"],
     ["a name in a function that nothing calls", ".wiki/Types.md", "Math.round(now)", "new MissingHttp()", "MissingHttp is not defined"],
     ["a name that a binding does not find", ".wiki/Types.md", "## Time", "```qml\nText { text: absent.name }\n```\n\n## Time", "absent is not defined"],
+    ["an attached type that does not exist", ".wiki/Types.md", "## Time", "```qml\nItem { id: hand; property var place: hand.Windoo }\n```\n\n## Time", "Windoo is not defined"],
     ["a worker script that imports nothing", ".wiki/Types.md", "## Time", '```js\nimport { x } from "./none.mjs";\nWorkerScript.onMessage = x;\n```\n\n## Time', "imports none.mjs, and that file does not exist"],
     ["a worker script with a mistake", ".wiki/Types.md", "## Time", "```js\nWorkerScript.onMessage = (x => {\n```\n\n## Time", "SyntaxError"],
     ["JSON", ".wiki/Types.md", '```json\n{ "hand": 1', "~~~JSON\n{ hand: 1", "Types#time, example 1"],
