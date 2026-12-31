@@ -1,0 +1,14 @@
+{
+  "pages": {
+    "README": ["src/*", "package.json"],
+    "Home": ["src/*"],
+    "Getting-started": ["src/examples.ts", "src/judge.ts", "src/config.ts", "src/cli.ts", "package.json"],
+    "Configuration": ["src/*"],
+    "Commands": ["src/*"],
+    "Changes-and-CI": ["src/cli.ts", "src/judge.ts", ".github/workflows/*"],
+    "Limits": ["src/*"],
+    "Development": ["package.json", ".github/workflows/*"]
+  },
+  "code": ["src/*"],
+  "surface": [{ "command": ["bun", "src/cli.ts"], "title": "Commands" }]
+}

@@ -1,0 +1,26 @@
+name: Wiki
+on:
+  push:
+    branches: [main]
+  gollum:
+permissions:
+  contents: write
+concurrency: wiki
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository }}.wiki
+          path: .wiki
+          fetch-depth: 0
+      - run: |
+          tested=$(jq -r .wiki wiki.lock.json)
+          if ! git -C .wiki merge-base --is-ancestor HEAD "$tested"; then
+            echo "::error::The wiki has edits that no eval has checked. Pull them into .wiki, run wiki-check eval, and commit wiki.lock.json."
+            exit 1
+          fi
+          git -C .wiki push origin "$tested:refs/heads/$(git -C .wiki branch --show-current)"

@@ -25,5 +25,13 @@ jobs:
       - run: bun ci --ignore-scripts
       - run: bun run typecheck
       - run: bun test
+      - id: lock
+        run: echo "wiki=$(jq -r .wiki wiki.lock.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository }}.wiki
+          ref: ${{ steps.lock.outputs.wiki }}
+          path: .wiki
+      - run: bun run wiki check
       - run: bun run build
       - run: bun pm pack
