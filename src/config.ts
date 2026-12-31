@@ -20,8 +20,8 @@ export type Config = {
     readonly header: string;
     /** Folders that the examples import: the name in the example, and the folder in the repository. */
     readonly folders: Readonly<Record<string, string>>;
-    /** Runs `qmltestrunner` on a folder. The path of the folder comes after it. */
-    readonly runner: readonly string[];
+    /** A folder with stand-ins for QML modules that a computer does not have, such as `fbx.application`. */
+    readonly standIns?: string;
   };
 };
 

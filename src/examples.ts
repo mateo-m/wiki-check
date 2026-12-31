@@ -1,5 +1,5 @@
 import { cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { basename, join, relative } from "node:path";
+import { basename, join } from "node:path";
 import ts from "typescript";
 
 import type { Project } from "./config.js";
@@ -74,11 +74,18 @@ const checkTypes = (examples: readonly Located[], folder: string) => {
   });
 };
 
+/** `QT5_PYTHON` is a Python with the PyQt5 wheel, for a computer without the Qt 5.15 tools. `QT5_BIN` is the folder of those tools. */
+const findRunner = () => {
+  const { QT5_PYTHON: python, QT5_BIN: tools = "/usr/lib/qt5/bin" } = process.env;
+
+  return python ? [python, join(import.meta.dir, "../tools/qmltestrunner.py")] : [join(tools, "qmltestrunner")];
+};
+
 /** Opens each example in Qt. Examples with a file name share a folder, so they can use each other. */
 const checkQml = async (examples: readonly Located[], folder: string, { root, config }: Project) => {
   if (!config.qml) return ["wiki.json has no qml, and the pages have QML examples"];
 
-  const { header, folders, runner } = config.qml;
+  const { header, folders, standIns } = config.qml;
   const tests: { tag: string; file: string }[] = [];
   const names = new Set<string>();
 
@@ -100,7 +107,8 @@ const checkQml = async (examples: readonly Located[], folder: string, { root, co
   mkdirSync(testFolder);
   writeFileSync(join(testFolder, "tst_examples.qml"), TEST.replace("FILES", JSON.stringify(tests)));
 
-  const run = Bun.spawn([...runner, relative(root, testFolder).replaceAll("\\", "/")], { cwd: root, env: { ...process.env, QT_QPA_PLATFORM: "offscreen" }, stdio: ["ignore", "pipe", "pipe"] });
+  const imports = standIns ? ["-import", join(root, standIns)] : [];
+  const run = Bun.spawn([...findRunner(), ...imports, "-input", testFolder], { cwd: root, env: { ...process.env, QT_QPA_PLATFORM: "offscreen" }, stdio: ["ignore", "pipe", "pipe"] });
   const [output, errors, code] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited]);
 
   if (code === 0 && /[1-9]\d* passed/.test(output)) return [];

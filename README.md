@@ -12,7 +12,7 @@ It has three parts:
 
 - [Bun](https://bun.sh) 1.4 or later, and Git.
 - [Claude Code](https://code.claude.com) with an account, only for the eval.
-- For QML examples: `qmltestrunner` of Qt 5.15, started by a command of your repository.
+- For QML examples: `qmltestrunner` of Qt 5.15 in `/usr/lib/qt5/bin` or in the folder of the `QT5_BIN` variable. Without it, set `QT5_PYTHON` to a Python that has the `PyQt5` package.
 
 ## Install
 
@@ -52,7 +52,7 @@ It has three parts:
   "qml": {
     "header": "import QtQuick 2.15",
     "folders": { "torph": "qml" },
-    "runner": ["bun", "tools/run-qml-tests.ts"]
+    "standIns": "tests/stand-ins"
   }
 }
 ```
@@ -64,7 +64,7 @@ It has three parts:
 | `surface` | Where the public names are. See the next table. |
 | `internal` | Public names that users must not use. The pages do not need them. |
 | `inherited` | Members in the pages that come from a type of Qt. |
-| `qml` | How to open the QML examples: the lines in front of an example without imports, the folders that the examples import, and the command that runs `qmltestrunner` on a folder. |
+| `qml` | How to open the QML examples: the lines in front of an example without imports, the folders that the examples import, and an optional folder with stand-ins for modules that your computer does not have. |
 
 | Surface | What it reads |
 | --- | --- |
@@ -103,6 +103,19 @@ A TypeScript example that imports your own package needs its build output, so bu
 2. Run `wiki-check eval`, and commit `wiki.lock.json` with the code.
 3. Push the wiki commit to a branch with the name of your branch. Readers do not see it yet.
 4. When the code is on `main`, CI moves the wiki to that commit.
+
+The CI of your repository needs these steps after the build. They check a pull request against its own wiki commit:
+
+```yaml
+- id: lock
+  run: echo "wiki=$(jq -r .wiki wiki.lock.json)" >> "$GITHUB_OUTPUT"
+- uses: actions/checkout@v6
+  with:
+    repository: ${{ github.repository }}.wiki
+    ref: ${{ steps.lock.outputs.wiki }}
+    path: .wiki
+- run: bun run wiki-check check
+```
 
 `.github/workflows/wiki.yml` in your repository does the last step, and also finds edits on the website:
 

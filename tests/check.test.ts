@@ -123,6 +123,8 @@ beforeEach(() => {
   for (const [path, text] of Object.entries(FILES)) write(path, text);
   runGit(root, "init", "-q");
   runGit(join(root, ".wiki"), "init", "-q");
+  // The commits of a test must not wait for the signing key of the person who runs it.
+  runGit(join(root, ".wiki"), "config", "commit.gpgsign", "false");
   write(".gitignore", ".wiki/\n");
 });
 
