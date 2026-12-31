@@ -29,7 +29,8 @@ const PYTHON_COMMENT = /(?<comment>#[^\n]*|"""[^]*?"""|'''[^]*?''')/;
 const HASH_COMMENT = /(?<comment>(?<!\S)#[^\n]*)/;
 const ONLY_COMMENTS = /^(?:\s|\/\/[^\n]*(?:\n|$)|\/\*[^]*?\*\/)*$/;
 const PARTS = /\b0[xX][\da-fA-F_]+\b|\b\d[\d_]*(?:\.\d+)?\b|===|!==|=>|==|!=|<=|>=|&&|\|\||\b(?:true|false|True|False|and|or)\b|[A-Za-z_$][\w$]*|[<>+*%-]/;
-const IMPORT = /^[ \t]*(?:import|from|\.import|\.pragma|pragma)\b/;
+/** The names can stand on their own lines between brackets. */
+const IMPORT = /^[ \t]*(?:import|from|\.import|\.pragma|pragma)\b(?:[^\n;({]*[({][^)}]*[)}])?/gm;
 const SWAPS: Readonly<Record<string, string>> = {
   ...{ "===": "!==", "!==": "===", "==": "!=", "!=": "==", "<=": ">", ">=": "<", "&&": "||", "||": "&&", "<": ">=", ">": "<=", "+": "-", "-": "+", "*": "+", "%": "*" },
   ...{ true: "false", false: "true", True: "False", False: "True", and: "or", or: "and" },
@@ -74,7 +75,8 @@ const damageCode = ({ path, text }: SourceFile): readonly Damage[] => {
   const clean = hideComments(path, text);
   const lines = text.split("\n");
   const findLine = (index: number) => text.slice(0, index).split("\n").length;
-  const isImport = (line: number) => IMPORT.test(lines[line - 1] ?? "");
+  const imports = [...text.matchAll(IMPORT)].map(({ 0: found, index }) => ({ first: findLine(index), last: findLine(index + found.length) }));
+  const isImport = (line: number) => imports.some(({ first, last }) => first <= line && line <= last);
   const words = [...clean.matchAll(new RegExp(`${TEXTS.source}|${PARTS.source}`, "g"))].flatMap(({ 0: from, index }) => {
     // Each release changes the version, so the lock leaves it out on purpose.
     const isVersion = /(?:^|\/)(?:package\.json|pyproject\.toml)$/.test(path) && /\bversion"?\s*[:=]\s*$/.test(text.slice(0, index));

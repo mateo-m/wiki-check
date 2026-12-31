@@ -536,6 +536,15 @@ test("the eval finds every mistake that it makes", () => {
   expect(mistakes.damaged).toBeGreaterThan(10);
 });
 
+test("a changed name in an import of many lines counts where the code uses it", () => {
+  change("src/index.ts", "{ LIMIT }", "{\n  LIMIT,\n}");
+
+  const { project, code, ties } = read();
+  const { unnoticed } = evaluateCode(code, project.files, ties, (id) => matchPath(id, "tests"));
+
+  expect(unnoticed.filter((place) => /^src\/index\.ts:[1-3] /.test(place))).toEqual([]);
+});
+
 test("the eval fails when a project has no code to change", () => {
   change("wiki.json", '"tests"', '"tests","src","qml","package.json"');
   expect(existsSync(join(root, LOCK_FILE))).toBe(true);
