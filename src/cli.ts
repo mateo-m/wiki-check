@@ -3,106 +3,158 @@ import { writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
-import { checkLock, compareProject, readEntries } from "./compare.js";
-import { LOCK_FILE, type Project, hashPage, isLayout, readLock, readProject, runGit } from "./config.js";
+import { updatePages } from "./compare.js";
+import { evaluateCode, evaluatePages } from "./evaluate.js";
 import { checkExamples } from "./examples.js";
-import { createClaude, evaluatePage } from "./judge.js";
-import type { Page } from "./markdown.js";
-import { evaluateChecks } from "./plant.js";
-import type { Entry } from "./surface.js";
+import { type Loaded, listPending, listProblems, load } from "./load.js";
+import { type Change, LOCK_FILE, createEntries, readLock, writeLock } from "./lock.js";
+import { matchPath, runGit } from "./project.js";
+import type { CodeSymbol } from "./symbols.js";
 
-const USAGE = `Usage: wiki-check code|check|eval [--wiki <folder>] [--model <name>] [--all]
+const USAGE = `Usage: wiki-check check [--wiki <folder>]
+       wiki-check write [--wiki <folder>]
+       wiki-check accept [<section> ...] [--wiki <folder>]
+       wiki-check map [<name>] [--wiki <folder>]
+       wiki-check eval [--wiki <folder>]
 
-code    Compares the README and the wiki with the code, and tries the examples.
-check   Does the same, and checks that the eval passed for this code and this wiki.
-eval    Does what code does, makes mistakes on purpose to test the checks, and writes ${LOCK_FILE}.
+check   Compares the pages with the code, runs the examples, and lists the
+        sections whose code or text changed since someone last read them.
+write   Writes the names, types, defaults, signatures and usage texts of the
+        code into the pages.
+accept  Says that you read these sections and that they are right, such as
+        Options#travel, or Options for the whole page. Without a name it
+        accepts everything, and only in a project that has no lock yet.
+map     Shows which code each section is about, or which sections are about
+        one name, file or page.
+eval    Changes the code and the pages in memory, one place at a time, and
+        fails when nothing notices a change.
 
---wiki   The clone of the wiki. The default is .wiki.
---model  Also lets this model of Claude read the pages, such as opus. Without it, no model is used.
---all    Lets the model read every page, also the ones that did not change.`;
+--wiki  The clone of the wiki. The default is .wiki.`;
 
-const AT_ONCE = 3;
+/** More parts of one file than this are shown as a number. */
+const MOST_NAMES = 8;
 
 const fail = (problems: readonly string[]) => {
   if (problems.length === 0) return false;
-  console.error(problems.map((problem) => `- ${problem}`).join("\n"));
+  console.error([...new Set(problems)].map((problem) => `- ${problem}`).join("\n"));
   process.exitCode = 1;
 
   return true;
 };
 
-/** Makes mistakes on purpose, and tells whether the checks reported all of them. */
-const testChecks = async (project: Project, entries: readonly Entry[]) => {
-  for (const [name, { planted, missed }] of Object.entries(await evaluateChecks(project, entries))) {
-    console.info(`${name}: ${planted - missed.length} of ${planted} found`);
-    fail(missed.map((place) => `No check notices a mistake here: ${place}`));
-  }
-};
-
-/** Lets a model read the pages that changed since it read them, and returns the ones that passed. */
-const askModel = async (project: Project, model: string, isComplete: boolean) => {
-  const { readByModel = {} } = readLock(project.root);
-  const passed: Record<string, string> = {};
-  const queue: Page[] = [];
-  const ask = createClaude(model);
-
-  for (const page of project.pages.filter(({ name }) => !isLayout(name))) {
-    const hash = hashPage(project, page);
-
-    if (!isComplete && readByModel[page.name] === hash) passed[page.name] = hash;
-    else queue.push(page);
-  }
-
-  const evaluateNext = async () => {
-    for (let page = queue.shift(); page; page = queue.shift()) {
-      const { problems, missed, planted } = await evaluatePage(project, page, ask);
-
-      console.info(`${page.name}: ${problems.length} wrong statements, ${planted - missed.length} of ${planted} planted mistakes found`);
-      for (const { quote, reason } of problems) fail([`${page.name}: "${quote}" ${reason}`]);
-      for (const { replace, reason } of missed) fail([`${page.name}: the model did not see the planted mistake "${replace}" (${reason})`]);
-      if (problems.length === 0 && missed.length === 0) passed[page.name] = hashPage(project, page);
-    }
-  };
-
-  await Promise.all(Array.from({ length: AT_ONCE }, evaluateNext));
-
-  return passed;
-};
-
-const sortKeys = (hashes: Readonly<Record<string, string>>) => Object.fromEntries(Object.entries(hashes).sort(([a], [b]) => a.localeCompare(b, "en")));
-
-const evaluate = async (project: Project, entries: readonly Entry[], model: string | undefined, isComplete: boolean) => {
-  const { root, wikiFolder } = project;
-
-  if (runGit(wikiFolder, "status", "--porcelain")) throw new Error("Commit the wiki first, because the lock names its commit");
-
-  await testChecks(project, entries);
-  if (process.exitCode) return;
-
-  const lock = readLock(root);
-  const pages = Object.fromEntries(project.pages.filter(({ name }) => !isLayout(name)).map((page) => [page.name, hashPage(project, page)]));
-  const stale = Object.keys(pages).filter((name) => lock.pages[name] && lock.pages[name] !== pages[name]);
-  // A page that nobody changed since a model read it stays read.
-  const read = model ? await askModel(project, model, isComplete) : Object.fromEntries(Object.entries(lock.readByModel ?? {}).filter(([name, hash]) => pages[name] === hash));
-
-  if (!model && stale.length > 0) console.info(`These pages or their code changed. No program understands their sentences, so read them again: ${stale.join(", ")}`);
-
-  const passed = model ? read : pages;
-
-  writeFileSync(
-    join(root, LOCK_FILE),
-    `${JSON.stringify({ wiki: runGit(wikiFolder, "rev-parse", "HEAD"), pages: sortKeys(passed), ...(Object.keys(read).length > 0 ? { readByModel: sortKeys(read) } : {}) }, null, 2)}\n`,
+/** Names each part, or only their number when one file has many of them. */
+const describeParts = (parts: readonly CodeSymbol[], describe: (name: string, place: string) => string) =>
+  [...Map.groupBy(parts, ({ file }) => file)].flatMap(([file, own]) =>
+    own.length > MOST_NAMES ? [describe(`${own.length} parts`, file)] : own.map(({ id, name, line }) => describe(id === file ? "the file" : name, `${file}:${line}`)),
   );
+
+const describeChange = ({ key, kind, hasNewText, changed, added, removed }: Change) => {
+  if (kind !== "changed") return `${key} is ${kind}`;
+
+  return [
+    key,
+    ...(hasNewText ? ["its text changed"] : []),
+    ...describeParts(changed, (name, place) => `${name} changed (${place})`),
+    ...describeParts(added, (name, place) => `it is now also about ${name} (${place})`),
+    ...removed.map((id) => `${id} is gone`),
+  ].join("\n    ");
+};
+
+const count = (number: number, word: string) => `${number} ${word}${number === 1 ? "" : "s"}`;
+
+const check = async (loaded: Loaded) => {
+  const { project, ties } = loaded;
+  const { problems, checked, unchecked } = await checkExamples(project);
+  const pending = listPending(loaded);
+  const lock = readLock(project.root);
+
+  if (pending.length > 0) {
+    const last = runGit(project.root, "log", "-1", "--format=%h", "--", LOCK_FILE);
+
+    console.error(`${count(pending.length, "section")} to read again. ${last ? `See what changed with \`git diff ${last}\`. ` : ""}Correct each one that is wrong, then run \`wiki-check accept\` with its name.\n`);
+    fail(pending.map(describeChange));
+  }
+  fail([...listProblems(loaded), ...problems]);
+  if (pending.length === 0 && lock.wiki !== runGit(project.wikiFolder, "rev-parse", "HEAD")) fail([`${LOCK_FILE} belongs to another commit of the wiki. Run \`wiki-check accept\`.`]);
+  if (process.exitCode) return;
+  console.info(`${count(ties.sections.size, "section")} read since their code last changed. ${count(checked, "example")} checked${unchecked.length > 0 ? `, ${unchecked.length} not: ${unchecked.join("; ")}` : ""}.`);
+};
+
+const write = ({ project, api }: Loaded) => {
+  const { texts } = updatePages(project, api);
+
+  for (const { name, parts } of project.pages) {
+    const text = texts.get(name);
+
+    if (text === undefined || text === parts.join("")) continue;
+    writeFileSync(name === "README" ? join(project.root, "README.md") : join(project.wikiFolder, `${name}.md`), text);
+    console.info(`Wrote ${name}`);
+  }
+};
+
+const accept = (loaded: Loaded, names: readonly string[]) => {
+  const { project, ties } = loaded;
+
+  if (fail(listProblems(loaded))) return;
+  if (runGit(project.wikiFolder, "status", "--porcelain")) throw new Error(`Commit the wiki first, because ${LOCK_FILE} names its commit`);
+
+  const now = createEntries(project.pages, ties);
+  const pending = listPending(loaded).map(({ key }) => key);
+  const isFirst = Object.keys(readLock(project.root).sections).length === 0;
+
+  if (names.length === 0 && !isFirst && pending.length > 0) throw new Error(`Name the sections that you read: ${pending.join(", ")}`);
+
+  const matches = (key: string) => names.length === 0 || names.some((name) => key === name || key.startsWith(`${name}#`));
+  const unknown = names.filter((name) => !pending.some((key) => key === name || key.startsWith(`${name}#`)));
+
+  if (unknown.length > 0) throw new Error(`Nothing to accept in ${unknown.join(", ")}. ${pending.length > 0 ? `These wait: ${pending.join(", ")}` : "No section waits."}`);
+
+  const { sections } = readLock(project.root);
+  const accepted = pending.filter(matches);
+  const kept = Object.entries(sections).filter(([key]) => !accepted.includes(key));
+
+  writeLock(project.root, { wiki: runGit(project.wikiFolder, "rev-parse", "HEAD"), sections: Object.fromEntries([...kept, ...accepted.flatMap((key) => (now[key] ? [[key, now[key]] as const] : []))]) });
+  console.info(`Accepted ${count(accepted.length, "section")}. ${pending.length - accepted.length} left.`);
+};
+
+const map = ({ ties }: Loaded, name: string | undefined) => {
+  for (const [key, ids] of ties.sections) {
+    const symbols = [...ids].flatMap((id) => ties.symbols.get(id) ?? []);
+    const isAsked = name === undefined || key === name || key.startsWith(`${name}#`);
+    const shown = isAsked ? symbols : symbols.filter((symbol) => symbol.name === name || symbol.name.endsWith(`.${name}`) || symbol.file === name || symbol.id === name);
+
+    if (shown.length === 0 && !isAsked) continue;
+
+    const files = Map.groupBy(shown, ({ file }) => file);
+
+    console.info(`${key}${shown.length === 0 ? "\n    no code" : ""}`);
+    for (const [file, own] of files) console.info(`    ${file}: ${own.map((symbol) => (symbol.id === file ? "the file itself" : symbol.name)).join(", ")}`);
+
+    const free = ties.free.get(key) ?? [];
+
+    if (isAsked && free.length > 0) console.info(`    not compared with the code: ${free.map((text) => `\`${text}\``).join(", ")}`);
+  }
+};
+
+const evaluate = ({ project, code, api, ties }: Loaded) => {
+  const isIgnored = (path: string) => project.config.ignore?.some((pattern) => matchPath(path, pattern)) ?? false;
+  const { damaged, unnoticed, counts } = evaluateCode(code, project.files, ties, isIgnored);
+  const pages = evaluatePages(project, code, api);
+  const sorted = [...counts].sort((a, b) => a - b);
+
+  console.info(`Changes of the code: ${damaged - unnoticed.length} of ${damaged} noticed. A change sends you to ${sorted[Math.floor(sorted.length / 2)] ?? 0} of ${ties.sections.size} sections in the middle case, and to ${sorted.at(-1) ?? 0} at most.`);
+  console.info(`Mistakes in tables, signatures and names: ${pages.damaged - pages.unnoticed.length} of ${pages.damaged} noticed.`);
+  fail([...unnoticed, ...pages.unnoticed].map((place) => `Nothing notices this change: ${place}`));
+  if (damaged === 0) fail(["There was no code to change. Check api and ignore in wiki.json."]);
 };
 
 const run = async () => {
-  const { values, positionals } = parseArgs({
-    allowPositionals: true,
-    options: { wiki: { type: "string", default: ".wiki" }, model: { type: "string" }, all: { type: "boolean", default: false } },
-  });
-  const [command, ...rest] = positionals;
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: { wiki: { type: "string", default: ".wiki" }, help: { type: "boolean", default: false } } });
+  const [command, ...names] = positionals;
+  const most = command === "accept" ? Infinity : command === "map" ? 1 : 0;
 
-  if (rest.length > 0 || !command || !["code", "check", "eval"].includes(command)) {
+  if (values.help) return console.info(USAGE);
+  if (!command || !["check", "write", "accept", "map", "eval"].includes(command) || names.length > most) {
     console.error(USAGE);
     process.exitCode = 1;
 
@@ -110,13 +162,14 @@ const run = async () => {
   }
 
   const root = process.cwd();
-  const project = readProject(root, resolve(root, values.wiki));
-  const entries = readEntries(project);
-  const problems = [...compareProject(project, entries), ...(await checkExamples(project)), ...(command === "check" ? checkLock(project) : [])];
+  const loaded = load(root, resolve(root, values.wiki));
 
-  if (fail(problems)) return;
-  if (command === "eval") await evaluate(project, entries, values.model, values.all);
-  if (!process.exitCode) console.info("The documentation is up to date with the code.");
+  if (command === "write") return write(loaded);
+  if (command === "map") return map(loaded, names[0]);
+  if (command === "accept") return accept(loaded, names);
+  if (command === "eval") return fail(listProblems(loaded)) ? undefined : evaluate(loaded);
+
+  return await check(loaded);
 };
 
 try {

@@ -1,19 +1,34 @@
 {
   "name": "wiki-check",
   "version": "0.1.0",
-  "description": "Keeps a GitHub Wiki equal to the code that it documents",
+  "description": "Finds the sections of a GitHub Wiki that a change of the code makes wrong",
   "license": "MIT",
-  "repository": { "type": "git", "url": "git+ssh://git@github.com/mateo-m/wiki-check.git" },
+  "repository": {
+    "type": "git",
+    "url": "git+ssh://git@github.com/mateo-m/wiki-check.git"
+  },
   "type": "module",
-  "engines": { "bun": ">=1.4" },
-  "bin": { "wiki-check": "dist/cli.js" },
-  "files": ["dist", "tools"],
+  "engines": {
+    "bun": ">=1.4"
+  },
+  "bin": {
+    "wiki-check": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "tools"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "bun test tests",
     "wiki": "bun src/cli.ts"
   },
-  "dependencies": { "typescript": "5.9.3" },
-  "devDependencies": { "@types/bun": "1.4.4" }
+  "dependencies": {
+    "marked": "18.4.5",
+    "typescript": "5.9.3"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.4"
+  }
 }

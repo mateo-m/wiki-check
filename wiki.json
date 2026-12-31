@@ -1,18 +1,39 @@
 {
-  "pages": {
-    "README": ["src/*", "package.json"],
-    "Home": ["src/*"],
-    "Getting-started": ["src/examples.ts", "src/judge.ts", "src/config.ts", "src/cli.ts", "package.json"],
-    "Configuration": ["src/*"],
-    "Commands": ["src/*"],
-    "Changes-and-CI": ["src/cli.ts", "src/judge.ts", ".github/workflows/*"],
-    "Limits": ["src/*"],
-    "Development": ["package.json", ".github/workflows/*"]
+  "api": [
+    {
+      "command": [
+        "bun",
+        "src/cli.ts",
+        "--help"
+      ],
+      "name": "wiki-check"
+    },
+    {
+      "exports": "src/config.ts"
+    }
+  ],
+  "ignore": [
+    "tests"
+  ],
+  "external": {
+    "Git": [
+      "next"
+    ],
+    "the clock of the examples": [
+      "Hand.*",
+      "Loader.*",
+      "request.js"
+    ],
+    "CMake": [
+      "cmake"
+    ],
+    "GitHub": [
+      "CONTRIBUTING.md"
+    ]
   },
-  "code": ["src/*"],
-  "surface": [{ "command": ["bun", "src/cli.ts"], "title": "Commands" }],
-  "external": ["next"],
-  "facts": [
-    {"page": "Commands", "says": "five planted mistakes", "file": "src/judge.ts", "code": "const PLANTED = 5;"}
-  ]
+  "examples": {
+    "unchecked": [
+      "markdown"
+    ]
+  }
 }

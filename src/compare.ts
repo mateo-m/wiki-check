@@ -1,268 +1,218 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
+import type { Tokens } from "marked";
 
-import { type Config, type Project, hashPage, isLayout, matchFiles, readLock, runGit } from "./config.js";
-import { type Page, type Row, type Section, listCode } from "./markdown.js";
-import { type Entry, type Member, readSurface } from "./surface.js";
+import { type Api, type Entry, type Member } from "./api.js";
+import type { ApiBlock, Page } from "./pages.js";
+import { type Project, matchPath } from "./project.js";
 
-const MEMBER_COLUMNS = ["property", "field", "option", "method", "member", "signal", "name"];
+type Column = "name" | "type" | "default" | "free";
+type Update = { readonly raw: string; readonly problems: readonly string[] };
 
-const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const FENCE = "```";
+const FOREIGN_PAGES = /\.(?:markdown|mdown|mkdn?|asciidoc|adoc|textile|rst|org|creole|mediawiki|wiki|pod|rdoc)$/i;
 
-const hasName = (code: string, name: string) => new RegExp(`(?<![\\w-])${escape(name)}(?![\\w-])`).test(code);
+const readColumn = (title: string, index: number): Column => {
+  if (index === 0) return "name";
+  if (/^type$/i.test(title)) return "type";
 
-const isTitleOf = (entry: Entry, title: string) =>
-  entry.title !== null && (title === entry.title || new RegExp(`^${escape(entry.title)}(?=\\(|$)`).test(title));
-
-/** The entry of the innermost section with a title that names one. */
-const findOwner = (section: Section, entries: readonly Entry[]) => {
-  for (const title of section.path.toReversed()) {
-    const owner = entries.find((entry) => isTitleOf(entry, title));
-
-    if (owner) return owner;
-  }
-
-  return null;
+  return /^(?:default|value)$/i.test(title) ? "default" : "free";
 };
 
-const normalizeType = (type: string) =>
-  type.replace(/\breadonly /g, "").replace(/^Readonly<(.*)>$/, "$1").replace(/\s*\|\s*undefined/g, "").replace(/[\s;\\]/g, "");
+const createRow = (cells: readonly string[]) => `| ${cells.join(" | ")} |`.replace(/ {2,}/g, " ");
 
-const compareRow = (row: Row, member: Member, section: Section) => {
+/** The name in the first cell of a row, such as `send` for `` `send(x, y)` ``. */
+const readRowName = (cell: string) => /^`?([\w$.-]+)/.exec(cell)?.[1] ?? cell;
+
+const findMember = ({ members }: Entry, cell: string): Member | undefined => members.find(({ label }) => cell === `\`${label}\``) ?? members.find(({ name }) => name === readRowName(cell));
+
+const createCell = (member: Member, column: Column, old: string) => (column === "name" ? `\`${member.label}\`` : column === "type" ? member.type : column === "default" ? member.default : old);
+
+/** Writes the table again with the names, types and defaults of the code. The other columns stay. */
+const updateTable = (entry: Entry, token: Tokens.Table | null, missing: readonly Member[], isInherited: (name: string) => boolean): Update => {
   const problems: string[] = [];
-  const type = listCode(row.cells.type ?? "").join("");
-  const [value] = listCode(row.cells.default ?? "");
-  const saysReadOnly = /read-only/i.test(row.text) || /\bread\b/i.test(section.title);
-  // A field with a default is optional.
-  const saysOptional = /\boptional\b/i.test(row.cells.type ?? "") || value !== undefined;
+  const shown = token ? token.rows.flatMap(([cell]) => findMember(entry, cell?.text ?? "") ?? []) : [];
+  const listed = [...shown, ...missing];
+  const titles = token?.header.map(({ text }) => text) ?? ["Name", ...(listed.some(({ type }) => type) ? ["Type"] : []), ...(listed.some((member) => member.default) ? ["Default"] : []), "Description"];
+  const columns = titles.map(readColumn);
 
-  if (type && member.type && member.type !== "alias" && normalizeType(type) !== normalizeType(member.type)) {
-    problems.push(`has the type ${type}, and the code has ${member.type}`);
+  for (const [column, title] of [["type", "Type"], ["default", "Default"]] as const) {
+    if (!columns.includes(column) && listed.some((member) => member[column])) {
+      problems.push(`has no column ${title}`);
+      columns.splice(column === "default" && columns.includes("type") ? 2 : 1, 0, column);
+      titles.splice(column === "default" && columns.includes("type") ? 2 : 1, 0, title);
+    }
   }
 
-  if (value && member.default !== undefined && value !== member.default) {
-    problems.push(`has the default ${value}, and the code has ${member.default}`);
+  const rows = (token?.rows ?? []).flatMap((row) => {
+    const texts = row.map(({ text }) => text.replaceAll("|", "\\|"));
+    const first = row[0]?.text ?? "";
+    const member = findMember(entry, first);
+
+    if (!member) {
+      if (isInherited(readRowName(first))) return [texts];
+      problems.push(`has ${first}, and the code does not`);
+
+      return [];
+    }
+
+    let old = 0;
+
+    return [
+      columns.map((column, index) => {
+        const isNew = titles[index] !== token?.header[old]?.text;
+        const before = isNew ? "" : (texts[old++] ?? "");
+        const cell = createCell(member, column, before);
+
+        if (cell !== before && !isNew) problems.push(`has ${before || "nothing"} as the ${column} of ${member.name}, and the code has ${cell || "nothing"}`);
+        if (column === "free" && index === columns.indexOf("free") && before === "") problems.push(`does not say what ${member.name} is`);
+
+        return cell;
+      }),
+    ];
+  });
+
+  for (const member of missing) {
+    problems.push(`has no ${member.name}`);
+    rows.push(columns.map((column) => createCell(member, column, "")));
   }
 
-  if (row.cells.type !== undefined && member.isReadOnly !== undefined && saysReadOnly !== member.isReadOnly) {
-    problems.push(member.isReadOnly ? "is read-only in the code" : "is not read-only in the code");
-  }
-
-  if (row.cells.type !== undefined && member.isOptional !== undefined && saysOptional !== member.isOptional) {
-    problems.push(member.isOptional ? "is optional in the code" : "is required in the code");
-  }
-
-  return problems;
+  return { raw: [createRow(titles), createRow(titles.map(() => "---")), ...rows.map(createRow)].join("\n"), problems };
 };
 
-/** Finds what the code has and the pages do not, and the reverse. */
-export const compareSurface = (pages: readonly Page[], entries: readonly Entry[], { internal = [], inherited = [] }: Pick<Config, "internal" | "inherited"> = {}) => {
+const updateCode = (language: string, code: string): string => `${FENCE}${language}\n${code}\n${FENCE}`;
+
+const listApiBlocks = (pages: readonly Page[]) => pages.flatMap((page) => page.sections.flatMap((section) => section.blocks.map((block) => ({ page, section, block }))));
+
+/** Compares each `api` block with the code. Returns the mistakes, and the pages without them. */
+export const updatePages = ({ config, pages }: Project, { entries, commands }: Api) => {
+  const internal = new Set(config.internal);
+  const external = new Set(Object.values(config.external ?? {}).flat());
+  const blocks = listApiBlocks(pages);
   const problems: string[] = [];
-  const sections = pages.flatMap((page) => page.sections.map((section) => ({ page, section, owner: findOwner(section, entries) })));
-  const allCode = pages.flatMap((page) => [...listCode(page.sections.map((section) => section.text).join("\n")), ...page.examples.map(({ code }) => code)]);
-  const unusedInternal = new Set(internal);
+  const texts = new Map(pages.map((page) => [page.name, [...page.parts]]));
+
+  const replace = (page: Page, { part, token }: ApiBlock, raw: string) => {
+    const parts = texts.get(page.name) ?? [];
+    const old = parts[part] ?? "";
+
+    parts[part] = token ? `${raw}${/\n*$/.exec(old)?.[0] ?? ""}` : `${old.trimEnd()}\n${raw}\n${part === parts.length - 1 ? "" : "\n"}`;
+  };
+
+  const names = new Set(entries.flatMap(({ name, members }) => [name, ...members.map((member) => `${name}.${member.name}`)]));
+
+  for (const name of internal) if (!names.has(name)) problems.push(`wiki.json lists ${name} in internal, and the API has no such name`);
+
+  for (const { name, usage } of commands) {
+    const own = blocks.filter(({ block }) => block.name === name);
+
+    if (own.length === 0) problems.push(`No page has <!-- api: ${name} --> for the command`);
+    for (const { page, section, block } of own) {
+      const code = updateCode("text", usage);
+
+      if (block.token?.type !== "code" || block.token.raw.trim() !== code) problems.push(`${section.key}: the usage text of ${name} is not the one that the command prints`);
+      replace(page, block, code);
+    }
+  }
 
   for (const entry of entries) {
-    if (unusedInternal.delete(entry.name)) continue;
+    if (internal.has(entry.name)) continue;
 
-    const own = sections.filter(({ owner }) => owner === entry);
-
-    if (entry.title === null) {
-      if (!allCode.some((code) => hasName(code, entry.name))) problems.push(`No page mentions ${entry.name} (${entry.source})`);
-      continue;
-    }
+    const own = blocks.filter(({ block }) => block.name === entry.name);
+    const members = entry.members.filter(({ name }) => !internal.has(`${entry.name}.${name}`));
 
     if (own.length === 0) {
-      problems.push(`No page has a section with the title ${entry.title} (${entry.source})`);
+      problems.push(`No page has <!-- api: ${entry.name} -->, and users can use it (${entry.file})`);
       continue;
     }
 
-    for (const member of entry.members) {
-      if (unusedInternal.delete(`${entry.name}.${member.name}`)) continue;
+    if (entry.signature !== null) {
+      for (const { page, section, block } of own) {
+        const code = updateCode("ts", entry.signature);
 
-      const isDocumented = own.some(
-        ({ section }) =>
-          listCode(section.text).some((code) => hasName(code, member.name)) ||
-          (member.kind === "option" && hasName(section.code, member.name)),
-      );
-
-      if (!isDocumented) problems.push(`The section ${entry.title} does not describe ${member.name} (${entry.source})`);
+        if (block.token?.type !== "code" || block.token.raw.trim() !== code) problems.push(`${section.key}: the block of ${entry.name} is not the one of the code`);
+        replace(page, block, code);
+      }
+      continue;
     }
 
-    for (const { page, section } of own) {
-      for (const row of section.rows) {
-        if (!MEMBER_COLUMNS.includes(Object.keys(row.cells)[0] ?? "")) continue;
+    const tables = own.map(({ block }) => (block.token?.type === "table" ? block.token : null));
+    const shown = new Set(tables.flatMap((table) => table?.rows.flatMap(([cell]) => findMember(entry, cell?.text ?? "")?.name ?? []) ?? []));
+    const missing = members.filter(({ name }) => !shown.has(name));
 
-        for (const code of row.names) {
-          const [name = ""] = /^-{0,2}[\w-]+/.exec(code) ?? [];
-          const member = entry.members.find((candidate) => candidate.name === name);
-          const place = `${page.name}, section ${section.title}: ${code}`;
+    for (const [index, { page, section, block }] of own.entries()) {
+      const { raw, problems: found } = updateTable({ ...entry, members }, tables[index] ?? null, index === own.length - 1 ? missing : [], (name) => external.has(`${entry.name}.${name}`));
 
-          if (!member && inherited.includes(`${entry.name}.${name}`)) continue;
-          if (!member) problems.push(`${place} does not exist in ${entry.source}`);
-          else problems.push(...compareRow(row, member, section).map((problem) => `${place} ${problem}`));
-        }
-      }
+      problems.push(...found.map((problem) => `${section.key}: the table of ${entry.name} ${problem}`));
+      if (found.length === 0 && tables[index]?.raw.trim() !== raw) problems.push(`${section.key}: the table of ${entry.name} is not written as the code gives it`);
+      replace(page, block, raw);
     }
   }
 
-  problems.push(...[...unusedInternal].map((name) => `wiki.json hides ${name}, which does not exist`));
+  for (const { section, block } of blocks) {
+    if (![...entries, ...commands].some(({ name }) => name === block.name) || internal.has(block.name)) problems.push(`${section.key}: <!-- api: ${block.name} --> names nothing that users can use`);
+  }
 
-  return problems;
+  return { problems, texts: new Map([...texts].map(([name, parts]) => [name, parts.join("")])) };
 };
 
-/** Finds options in the examples that the command does not have. */
-export const checkCommands = (pages: readonly Page[], entries: readonly Entry[], packageName: string) => {
-  const options = new Set(entries.flatMap(({ members }) => members.filter(({ kind }) => kind === "option").map(({ name }) => name)));
+/** A page can name the file of a release, and each release gives it another name. */
+export const checkVersions = ({ repository, pages, files }: Project): readonly string[] => {
+  const text = files.find(({ path }) => path === "package.json")?.text;
+  const { version } = text ? (JSON.parse(text) as { version?: string }) : {};
+  const name = repository.split("/")[1] ?? "";
 
-  if (options.size === 0) return [];
+  if (!version) return [];
 
-  const call = new RegExp(`(?<![\\w./-])${escape(packageName)}(?= )[^\\n|&;]*`, "g");
-
-  return pages.flatMap((page) =>
-    [...page.examples.map(({ code }) => code), ...listCode(page.sections.map(({ text }) => text).join("\n"))].flatMap((code) =>
-      (code.replace(/\s*\\?\n\s*(?=-)/g, " ").match(call) ?? []).flatMap((command) =>
-        (command.match(/(?<= )--[a-z][\w-]*/g) ?? [])
-          .filter((option) => !options.has(option))
-          .map((option) => `${page.name}: the command has no option ${option}`),
-      ),
+  return pages.flatMap(({ sections }) =>
+    sections.flatMap(({ key, text: own }) =>
+      [...own.matchAll(new RegExp(`${escape(name)}[-@]v?(\\d+\\.\\d+\\.\\d+)`, "g"))].filter(([, found]) => found !== version).map(([found]) => `${key}: ${found} is wrong, the version is ${version}`),
     ),
   );
 };
 
-export const checkLinks = ({ root, wikiFolder, repository, pages }: Pick<Project, "root" | "wikiFolder" | "repository" | "pages">) => {
+/** Files that GitHub or a tool for writing code reads under these names. */
+const OTHER_DOCUMENTS = /^\.github\/|(?:^|\/)(?:README|CHANGELOG|CONTRIBUTING|CODE_OF_CONDUCT|SECURITY|SUPPORT|GOVERNANCE|LICENSE|NOTICE|AGENTS|CLAUDE)\.md$/i;
+
+/** A page outside the wiki has nobody who compares it with the code. */
+export const checkFiles = ({ paths, config }: Project): readonly string[] =>
+  [...paths].filter((path) => path.endsWith(".md") && !OTHER_DOCUMENTS.test(path) && !config.ignore?.some((pattern) => matchPath(path, pattern))).map((path) => `${path} belongs in the wiki, because nothing compares it with the code here`);
+
+const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+export const checkLinks = ({ root, wikiFolder, repository, pages, wikiFiles, paths }: Project): readonly string[] => {
   const wiki = `https://github.com/${repository}/wiki`;
-  const blob = new RegExp(`^https://github\\.com/${escape(repository)}/(?:blob|tree)/main/([^#]+)`);
+  const blob = new RegExp(`^https://(?:github\\.com/${escape(repository)}/(?:blob|tree|raw)|raw\\.githubusercontent\\.com/${escape(repository)}(?:/refs/heads)?)/main/([^#?]+)`);
+  const hasPath = (path: string) => paths.has(path.replace(/\/$/, "")) || [...paths].some((other) => other.startsWith(`${path.replace(/\/$/, "")}/`));
 
   const findProblem = (page: Page, link: string) => {
     const file = blob.exec(link)?.[1];
 
-    if (file) return existsSync(join(root, file)) ? null : "no such file in the repository";
+    if (file) return hasPath(decodeURIComponent(file)) ? null : "no such file in the repository";
 
-    const isWikiLink = link.startsWith(wiki);
+    const isWikiLink = link === wiki || link.startsWith(`${wiki}/`) || link.startsWith(`${wiki}#`);
 
-    if (/^[a-z]+:/i.test(link) && !isWikiLink) return null;
+    if ((/^[a-z]+:/i.test(link) || link.startsWith("//")) && !isWikiLink) return null;
 
     const [path = "", anchor] = (isWikiLink ? link.slice(wiki.length).replace(/^\//, "") || "Home" : link).split("#");
     const isReadme = page.name === "README" && !isWikiLink;
-    const target = path === "" ? page : isReadme ? undefined : pages.find(({ name }) => name === decodeURIComponent(path));
+    const target = path === "" ? page : isReadme ? undefined : pages.find(({ name }) => name !== "README" && name === decodeURIComponent(path));
 
-    if (!target) {
-      return existsSync(join(isReadme ? root : wikiFolder, path)) && !path.endsWith(".md") ? null : "no such page";
-    }
+    if (!target) return existsSync(join(isReadme ? root : wikiFolder, decodeURIComponent(path))) && (isReadme ? hasPath(decodeURIComponent(path)) : !path.endsWith(".md")) ? null : "no such page";
 
     return anchor === undefined || target.anchors.has(anchor) ? null : "no such section";
   };
 
-  return pages.flatMap((page) =>
-    page.links.flatMap((link) => {
-      const problem = findProblem(page, link);
-
-      return problem ? [`${page.name}: the link ${link} is wrong, ${problem}`] : [];
-    }),
-  );
-};
-
-/** The files that can prove a name. The documentation and the packages of other people cannot. */
-const readCode = ({ root, files }: Pick<Project, "root" | "files">) =>
-  files
-    .filter((file) => !/(?:^|\/)vendor\/|\.(?:md|lock|tgz|png|webp|ttf)$|^wiki(?:\.lock)?\.json$/.test(file))
-    .map((file) => `${file}\n${readFileSync(join(root, file), "utf8")}`)
-    .join("\n");
-
-const codeOf = new WeakMap<readonly string[], ReadonlySet<string>>();
-
-/** All words of the code. The eval asks for them many times. */
-const listWords = (project: Pick<Project, "root" | "files">) => {
-  const words = codeOf.get(project.files) ?? new Set(readCode(project).match(/-{0,2}[\w$]+(?:-[\w$]+)*/g)?.flatMap((word) => [word, ...word.split("-")]));
-
-  codeOf.set(project.files, words);
-
-  return words;
-};
-
-/** Finds names in the text that the code does not have. */
-export const checkNames = (project: Project) => {
-  const { external = [], inherited = [] } = project.config;
-  const inheritedNames = inherited.map((name) => name.split(".").at(-1));
-  const words = listWords(project);
-  const pages = project.pages.filter(({ name }) => !isLayout(name));
-  const unused = external.filter((other) => !pages.some((page) => other === `${page.name}/*` || page.names.some(({ name }) => name === other)));
-
   return [
-    ...pages
-      .filter((page) => !external.includes(`${page.name}/*`))
-      .flatMap((page) =>
-        page.names
-          .filter(({ name }) => !words.has(name) && !external.includes(name) && !inheritedNames.includes(name))
-          .map(({ code, line }) => `${page.name}, line ${line}: the code has no ${code}. If it comes from other software, list it in "external" of wiki.json.`),
+    ...pages.flatMap((page) =>
+      page.sections.flatMap(({ key, links }) =>
+        links.flatMap((link) => {
+          const problem = findProblem(page, link);
+
+          return problem ? [`${key}: the link ${link} is wrong, ${problem}`] : [];
+        }),
       ),
-    ...unused.map((name) => `wiki.json lists ${name} in "external", and no page has it`),
+    ),
+    ...wikiFiles.filter((path) => FOREIGN_PAGES.test(path)).map((path) => `The wiki has ${path}. Only pages that end in .md can be checked.`),
   ];
 };
-
-/** Checks the sentences of `facts`: the page still says them, and the code still makes them true. */
-export const checkFacts = ({ root, pages, config }: Project) =>
-  (config.facts ?? []).flatMap(({ page, says, file, code }) => {
-    const text = pages.find(({ name }) => name === page)?.text ?? "";
-    const source = existsSync(join(root, file)) ? readFileSync(join(root, file), "utf8") : "";
-
-    return [
-      ...(text.includes(says) ? [] : [`${page} does not say "${says}" any more. Change the page, or the fact in wiki.json.`]),
-      ...(source.includes(code) ? [] : [`${page} says "${says}", and ${file} has no "${code}" any more`]),
-    ];
-  });
-
-/** Checks that each page has its sources, and that no code is without a page. */
-export const checkCoverage = (project: Project) => {
-  const { config, pages, files } = project;
-  const problems: string[] = [];
-  const names = pages.map(({ name }) => name).filter((name) => !isLayout(name));
-
-  for (const name of names) if (!config.pages[name]) problems.push(`wiki.json does not list the page ${name}`);
-
-  for (const [name, patterns] of Object.entries(config.pages)) {
-    if (!names.includes(name)) problems.push(`wiki.json lists ${name}, which is not a page`);
-
-    for (const pattern of patterns) {
-      if (matchFiles(files, [pattern]).length === 0) problems.push(`${pattern} of the page ${name} matches no file`);
-    }
-  }
-
-  const described = new Set(matchFiles(files, Object.values(config.pages).flat()));
-
-  for (const file of matchFiles(files, config.code)) {
-    if (!described.has(file)) problems.push(`No page in wiki.json describes ${file}`);
-  }
-
-  for (const file of files) {
-    if (file.endsWith(".md") && file !== "README.md") problems.push(`${file} belongs in the wiki`);
-  }
-
-  return problems;
-};
-
-/** Checks that the eval passed for these pages, this code and this commit of the wiki. */
-export const checkLock = (project: Project) => {
-  const { root, wikiFolder, pages } = project;
-  const lock = readLock(root);
-  const problems = pages
-    .filter((page) => !isLayout(page.name) && lock.pages[page.name] !== hashPage(project, page))
-    .map(({ name }) => `${name} or its code changed after the last eval. Run wiki-check eval.`);
-
-  if (runGit(wikiFolder, "status", "--porcelain")) problems.push("The wiki has changes without a commit");
-  if (runGit(wikiFolder, "rev-parse", "HEAD") !== lock.wiki) problems.push("The wiki is not at the commit of the last eval. Run wiki-check eval.");
-
-  return problems;
-};
-
-export const readEntries = ({ root, config }: Project) => readSurface(root, config.surface);
-
-export const compareProject = (project: Project, entries: readonly Entry[]) => [
-  ...checkCoverage(project),
-  ...checkLinks(project),
-  ...checkNames(project),
-  ...checkFacts(project),
-  ...compareSurface(project.pages, entries, project.config),
-  ...checkCommands(project.pages, entries, project.packageName),
-];

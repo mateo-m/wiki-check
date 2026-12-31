@@ -1,0 +1,161 @@
+import { type Token, type Tokens, lexer, walkTokens } from "marked";
+
+/** Code between backticks, such as `length`, `start()` or `--port <port>`. */
+export type Example = { readonly language: string; readonly code: string; /** The file name in the text above it. */ readonly file: string | null };
+
+/** `<!-- api: NAME -->` and the table or the block of code behind it. */
+export type ApiBlock = {
+  readonly name: string;
+  readonly token: Tokens.Table | Tokens.Code | null;
+  /** The place of the token in the parts of the page. */
+  readonly part: number;
+};
+
+/** The text between one heading and the next one. The lock remembers each section on its own. */
+export type Section = {
+  /** Such as `Options#travel`. The text before the first heading has the name of the page. */
+  readonly key: string;
+  /** The titles from the outside to the inside, and its own. */
+  readonly path: readonly string[];
+  readonly text: string;
+  readonly codes: readonly string[];
+  readonly prose: string;
+  readonly examples: readonly Example[];
+  readonly links: readonly string[];
+  readonly blocks: readonly ApiBlock[];
+  /** The names in `<!-- code: … -->`, which decides what the section is about. `null` without this comment. */
+  readonly marks: readonly string[] | null;
+  /** The names in `<!-- also code: … -->`, which come on top of what the section names. */
+  readonly extras: readonly string[];
+};
+
+export type Page = {
+  readonly name: string;
+  readonly sections: readonly Section[];
+  readonly anchors: ReadonlySet<string>;
+  /** The page as pieces of text that make up the whole. */
+  readonly parts: readonly string[];
+};
+
+const MARK = /^\s*<!--\s*(api|code|also code):\s*([^]*?)\s*-->/;
+const UNKNOWN_MARK = /<!--\s*(?:apis?|(?:also\s+)?codes?)\b(?!:\s*\S)/i;
+
+const decode = (text: string) =>
+  text.replace(/&(amp|lt|gt|quot|#39);/g, (_, name: string) => ({ amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" })[name] ?? "");
+
+/** The anchor that GitHub gives to a title. */
+const createAnchor = (title: string) =>
+  title
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s_-]/gu, "")
+    .replace(/\s/g, "-");
+
+const readPlain = (tokens: readonly Token[]): string => tokens.map((token) => ("tokens" in token && token.tokens ? readPlain(token.tokens) : token.type === "image" ? "" : decode("text" in token ? String(token.text) : ""))).join("");
+
+const readTokens = (tokens: Token[]) => {
+  const codes: string[] = [];
+  const links: string[] = [];
+  const prose: string[] = [];
+  const examples: { code: string; language: string }[] = [];
+
+  walkTokens(tokens, (token) => {
+    if (token.type === "codespan") codes.push(decode((token as Tokens.Codespan).text));
+    else if (token.type === "link" || token.type === "image") links.push((token as Tokens.Link).href);
+    else if (token.type === "code") examples.push({ code: `${(token as Tokens.Code).text}\n`, language: (token as Tokens.Code).lang?.trim().split(/\s+/)[0]?.toLowerCase() ?? "" });
+    else if (token.type === "html") for (const [, link = ""] of token.raw.matchAll(/\b(?:href|src|srcset)="([^"]+)"/g)) links.push(link);
+    else if (token.type === "text" && !("tokens" in token && token.tokens)) {
+      const { text } = token as Tokens.Text;
+
+      prose.push(text);
+      // Only a wiki has links such as [[Home]], and Markdown does not know them.
+      for (const [, link = ""] of text.matchAll(/\[\[(?:[^\]|]*\|)?([^\]|]+)\]\]/g)) links.push(link.trim().replaceAll(" ", "-"));
+    }
+  });
+
+  return { codes, links, prose: decode(prose.join(" ")), examples };
+};
+
+/** A signature or a type starts with its name, and the text of a command with its usage. */
+const isGeneratedCode = (name: string, code: string) =>
+  /^usage:/i.test(code) || new RegExp(`^(?:(?:abstract |declare )*(?:type|interface|enum|class) )?${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w$])`).test(code);
+
+export const readPage = (name: string, source: string): Page => {
+  const text = source.replaceAll("\r\n", "\n");
+  const tokens = lexer(text);
+  const parts = tokens.map(({ raw }) => raw);
+  const anchors = new Set<string>();
+  const levels: { readonly level: number; readonly title: string }[] = [];
+  const groups: { key: string; path: readonly string[]; from: number; to: number }[] = [{ key: name, path: [name], from: 0, to: 0 }];
+
+  if (parts.join("") !== text) throw new Error(`${name} cannot be split into parts. Check the page for unusual characters.`);
+
+  for (const [index, token] of tokens.entries()) {
+    const last = groups.at(-1) as (typeof groups)[number];
+
+    if (token.type === "heading") {
+      const { depth, tokens: inner = [] } = token as Tokens.Heading;
+      const title = readPlain(inner).trim();
+      const anchor = createAnchor(title);
+      let unique = anchor;
+
+      for (let count = 1; anchors.has(unique); count++) unique = `${anchor}-${count}`;
+      anchors.add(unique);
+      while ((levels.at(-1)?.level ?? 0) >= depth) levels.pop();
+      levels.push({ level: depth, title });
+      groups.push({ key: `${name}#${unique}`, path: [name, ...levels.map((entry) => entry.title)], from: index, to: index + 1 });
+    } else last.to = index + 1;
+  }
+
+  const sections = groups
+    .map(({ key, path, from, to }): Section => {
+      const own = tokens.slice(from, to);
+      const blocks: ApiBlock[] = [];
+      const marks: string[] = [];
+      const extras: string[] = [];
+      const examples: Example[] = [];
+      let isMarked = false;
+
+      for (const [index, token] of own.entries()) {
+        if (token.type === "html") {
+          const [, kind, value = ""] = MARK.exec(token.raw) ?? [];
+
+          if (!kind && UNKNOWN_MARK.test(token.raw)) throw new Error(`${key}: ${token.raw.trim()} has no name`);
+          if (kind === "also code") extras.push(...value.split(",").map((item) => item.trim()));
+          if (kind === "code") {
+            isMarked = true;
+            marks.push(...value.split(",").map((item) => item.trim()));
+          }
+          if (kind === "api") {
+            const next = own.findIndex((other, place) => place > index && other.type !== "space");
+            const found = own[next];
+            // An example can follow the marker, and nothing may write over it.
+            const isBlock = found?.type === "table" || (found?.type === "code" && isGeneratedCode(value, (found as Tokens.Code).text));
+
+            blocks.push({ name: value, token: isBlock ? (found as Tokens.Table) : null, part: from + (isBlock ? next : index) });
+          }
+        }
+      }
+
+      const isGenerated = (token: Token) => token.type === "code" && blocks.some((block) => block.token === token);
+
+      let before = "";
+
+      for (const token of own) {
+        if (isGenerated(token)) continue;
+
+        const inner = readTokens([token]);
+
+        for (const { code, language } of inner.examples) {
+          examples.push({ language, code, file: before.match(/[\w.-]+\.\w+(?=`)/g)?.findLast((word) => word.replace(/\.[cm]([jt]s)$/, ".$1").endsWith(`.${language}`)) ?? null });
+        }
+        if (token.type !== "space") before = token.raw;
+      }
+
+      const { codes, links, prose } = readTokens(own.filter((token) => !isGenerated(token)));
+
+      return { key, path, text: parts.slice(from, to).join(""), codes, prose, links, examples, blocks, marks: isMarked ? marks : null, extras };
+    })
+    .filter(({ text: own }, index) => index > 0 || own.trim() !== "");
+
+  return { name, sections, anchors, parts };
+};

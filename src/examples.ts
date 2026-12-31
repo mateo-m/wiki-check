@@ -1,17 +1,27 @@
-import { cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import ts from "typescript";
 
-import type { Project } from "./config.js";
-import type { Example, Page } from "./markdown.js";
+import type { Example, Page } from "./pages.js";
+import type { Project } from "./project.js";
+import { findPython } from "./symbols.js";
+import { isShell } from "./ties.js";
+import { tokenize } from "./tokens.js";
 
-type Located = Example & { readonly page: Page };
+type Located = Example & { readonly page: string; readonly place: string };
+
+export type ExampleReport = { readonly problems: readonly string[]; readonly checked: number; readonly unchecked: readonly string[] };
 
 const TEST = `import QtQuick 2.15
 import QtTest 1.15
 
 TestCase {
+    id: examples
+
+    property var opened: []
+
     name: "examples"
+    when: windowShown
 
     function test_example_data() { return FILES; }
 
@@ -19,61 +29,108 @@ TestCase {
         var component = Qt.createComponent(data.file);
 
         if (component.status !== Component.Ready) fail("EXAMPLE " + data.tag + ": " + component.errorString());
+
+        var object = component.createObject(examples);
+
+        if (!object) fail("EXAMPLE " + data.tag + ": " + component.errorString());
+        opened.push(object);
+        wait(20);
+    }
+
+    // A late answer can reach an example that is gone, and that is no mistake in it.
+    function cleanupTestCase() {
+        console.log("EXAMPLES END");
+        opened.forEach(function (object) { object.destroy(); });
     }
 }
 `;
 
-const describe = ({ page, line }: Located) => `${page.name}, example at line ${line}`;
-
-const isWhole = (code: string) => /^\s*(?:\/\/.*\n|\s)*(?:import|\.pragma)\b/.test(code);
+const isWhole = (code: string) => /^\s*(?:\/\/[^\n]*\n|\/\*[^]*?\*\/|\s)*(?:import|\.pragma|\.import)\b/.test(code);
 
 const completeQml = (code: string, header: string) => {
   // An example can show only its imports, and a QML file needs an item.
-  if (!code.includes("{")) return `${header}\n${code}Item {}\n`;
+  if (!code.includes("{")) return `import QtQuick 2.15\n${code}Item {}\n`;
 
   return isWhole(code) ? code : `${header}\n${code}`;
 };
 
-const checkJson = (example: Located) => {
+/** Gives the root object the values that a reader would bring, on its first line, so the lines of the example stay the same. */
+const addValues = (code: string, values: Readonly<Record<string, string>>, used: Set<string>) => {
+  const words = new Set(tokenize(code).map(({ text }) => text));
+  const names = Object.keys(values).filter((name) => words.has(name) && !new RegExp(`\\bproperty\\s+\\w+\\s+${name}\\b`).test(code));
+
+  for (const name of names) used.add(name);
+
+  return code.replace("{", (brace) => `${brace}${names.map((name) => ` property var ${name}: ${values[name]};`).join("")}`);
+};
+
+const PARSERS: Readonly<Record<string, (code: string) => unknown>> = {
+  json: JSON.parse,
+  jsonc: (code) => {
+    const { error } = ts.parseConfigFileTextToJson("example.json", code);
+
+    if (error) throw new Error(ts.flattenDiagnosticMessageText(error.messageText, " "));
+  },
+  yaml: Bun.YAML.parse,
+  yml: Bun.YAML.parse,
+  toml: Bun.TOML.parse,
+  python: (code) => {
+    const { success, stderr } = Bun.spawnSync([findPython(), "-I", "-c", "import ast, sys; ast.parse(sys.stdin.read())"], { stdin: Buffer.from(code) });
+
+    if (!success) throw new Error(stderr.toString().trim().split("\n").at(-1));
+  },
+};
+
+const parseExample = ({ place, language, code }: Located): readonly string[] => {
   try {
-    JSON.parse(example.code);
+    PARSERS[language]?.(code);
 
     return [];
   } catch (error) {
-    return [`${describe(example)}: ${error instanceof Error ? error.message : error}`];
+    return [`${place}: ${error instanceof Error ? error.message : error}`];
   }
 };
 
-const readMessage = ({ messageText }: ts.Diagnostic) => ts.flattenDiagnosticMessageText(messageText, " ");
+/** Lets the examples import the package by its name, from its sources, so nobody has to build it first. */
+const findOwnModules = ({ root, files }: Project) => {
+  const text = files.find(({ path }) => path === "package.json")?.text;
+  const { name, exports = {} } = text ? (JSON.parse(text) as { name?: string; exports?: Readonly<Record<string, string | { types?: string; default?: string }>> | string }) : {};
+  const entries = typeof exports === "string" ? [[".", exports] as const] : Object.entries(exports);
 
-/** JavaScript for QML can start with lines such as `.pragma library`, which TypeScript does not know. */
-const hideDirectives = (code: string) => code.replace(/^[ \t]*\.(?:pragma|import)\b/gm, "//$&");
+  return Object.fromEntries(
+    entries.flatMap(([path, target]) => {
+      const built = typeof target === "string" ? target : (target.types ?? target.default);
+      const inside = built?.replace(/^\.\/(?:[^/]+\/)?/, "").replace(/(?:\.d)?\.[cm]?[jt]s$/, "");
+      const source = files.find((file) => file.path === `src/${inside}.ts`);
 
-/** An example without imports is a part of a file, so only its syntax counts. */
-const checkSyntax = (example: Located) =>
-  (ts.transpileModule(hideDirectives(example.code), { reportDiagnostics: true, compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext } }).diagnostics ?? []).map(
-    (diagnostic) => `${describe(example)}: ${readMessage(diagnostic)}`,
+      return name && source ? [[`${name}${path.slice(1)}`, [join(root, source.path)]]] : [];
+    }),
   );
+};
 
-const checkTypes = (examples: readonly Located[], folder: string) => {
+const checkTypes = (examples: readonly Located[], folder: string, project: Project) => {
   const files = new Map<string, Located>();
+  const whole = new Map<string, string>();
 
   for (const [index, example] of examples.entries()) {
-    const file = join(folder, `example-${index}.ts`).replaceAll("\\", "/");
+    const file = join(folder, `example-${index}.${example.language}`).replaceAll("\\", "/");
+    const isPart = !isWhole(example.code);
 
-    writeFileSync(file, example.code);
+    if (!isPart) whole.set(example.page, example.code);
+    // A part goes on where the last whole example of its page ends.
+    writeFileSync(file, isPart ? `${whole.get(example.page) ?? "export {};"}\n{\n${example.code}}\n` : example.code);
     files.set(file, example);
   }
 
   const program = ts.createProgram([...files.keys()], {
-    ...{ noEmit: true, strict: true, skipLibCheck: true, types: ["bun"] },
+    ...{ noEmit: true, strict: true, skipLibCheck: true, types: ["bun"], paths: findOwnModules(project), allowJs: true, checkJs: true, jsx: ts.JsxEmit.Preserve },
     ...{ target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext },
   });
 
-  return ts.getPreEmitDiagnostics(program).flatMap((diagnostic) => {
-    const example = files.get(diagnostic.file?.fileName ?? "");
+  return ts.getPreEmitDiagnostics(program).flatMap(({ file, messageText }) => {
+    const example = files.get(file?.fileName ?? "");
 
-    return example ? [`${describe(example)}: ${readMessage(diagnostic)}`] : [];
+    return example ? [`${example.place}: ${ts.flattenDiagnosticMessageText(messageText, " ")}`] : [];
   });
 };
 
@@ -84,63 +141,114 @@ const findRunner = () => {
   return python ? [python, join(import.meta.dir, "../tools/qmltestrunner.py")] : [join(tools, "qmltestrunner")];
 };
 
+const toUrl = (path: string) => `file:///${path.replaceAll("\\", "/").replace(/^\//, "")}`;
+
 /** Opens each example in Qt. Examples with a file name share a folder, so they can use each other. */
-const checkQml = async (examples: readonly Located[], folder: string, { root, config }: Project) => {
-  if (!config.qml) return ["wiki.json has no qml, and the pages have QML examples"];
-
-  const { header, folders, standIns } = config.qml;
+const checkQml = async (examples: readonly Located[], folder: string, { root, config }: Project): Promise<readonly string[]> => {
+  const { header = "import QtQuick 2.15", folders = {}, standIns, values = {} } = config.examples ?? {};
   const tests: { tag: string; file: string }[] = [];
-  const names = new Set<string>();
+  const places = new Map<string, string>();
+  const prepared = new Set<string>();
+  const used = new Set<string>();
+  const usedValues = new Set<string>();
 
-  for (const [index, example] of examples.entries()) {
-    const name = example.file ? basename(example.file) : `Example${index}.qml`;
-    let place = join(folder, "qml", example.page.name);
+  for (const [index, { page, language, code, file, place }] of examples.entries()) {
+    const isScript = language !== "qml";
+    const ending = isScript ? (/^\s*(?:import|export)\b/m.test(code) ? "mjs" : "js") : "qml";
+    const name = file ? basename(file) : `Example${index}.${ending}`;
+    let own = join(folder, "qml", page);
 
-    if (names.has(join(place, name))) place = join(folder, "qml", `${example.page.name}-${index}`);
-    names.add(join(place, name));
+    if (used.has(join(own, name))) own = join(folder, "qml", `${page}-${index}`);
+    used.add(join(own, name));
 
-    for (const [target, source] of Object.entries(folders)) cpSync(join(root, source), join(place, target), { recursive: true });
-    mkdirSync(place, { recursive: true });
-    writeFileSync(join(place, name), completeQml(example.code, header));
-    tests.push({ tag: describe(example), file: `file:///${join(place, name).replaceAll("\\", "/").replace(/^\//, "")}` });
+    // A second copy would write the file of the repository over the example of the page.
+    if (!prepared.has(own)) for (const [target, source] of Object.entries(folders)) cpSync(join(root, source), join(own, target), { recursive: true });
+    prepared.add(own);
+    mkdirSync(own, { recursive: true });
+    places.set(toUrl(join(own, name)), place);
+    writeFileSync(join(own, name), isScript ? code : addValues(completeQml(code, header), values, usedValues));
+
+    const opened = isScript ? `Opened${index}.qml` : name;
+
+    if (isScript) {
+      const isWorker = /\bWorkerScript\b/.test(code);
+
+      writeFileSync(join(own, opened), `import QtQuick 2.15\n${isWorker ? "" : `import "${name}" as Example\n`}Item { ${isWorker ? `WorkerScript { source: "${name}" }` : "property var parts: Example"} }\n`);
+    }
+    tests.push({ tag: place, file: toUrl(join(own, opened)) });
   }
 
+  const unused = Object.keys(values).filter((name) => !usedValues.has(name)).map((name) => `wiki.json lists ${name} in examples.values, and no example needs it`);
   const testFolder = join(folder, "tests");
 
   mkdirSync(testFolder);
-  writeFileSync(join(testFolder, "tst_examples.qml"), TEST.replace("FILES", JSON.stringify(tests)));
+  writeFileSync(join(testFolder, "tst_examples.qml"), TEST.replace("FILES", () => JSON.stringify(tests)));
 
-  const imports = standIns ? ["-import", join(root, standIns)] : [];
   // The offscreen platform has no OpenGL on a Linux computer without a display.
-  const run = Bun.spawn([...findRunner(), ...imports, "-input", testFolder], { cwd: root, env: { ...process.env, QT_QPA_PLATFORM: "offscreen", QT_QUICK_BACKEND: "software" }, stdio: ["ignore", "pipe", "pipe"] });
-  const [output, errors, code] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited]);
+  const env = { ...process.env, QT_QPA_PLATFORM: "offscreen", QT_QUICK_BACKEND: "software", QT_LOGGING_RULES: "qt.qpa.*=false" };
+  const run = Bun.spawn([...findRunner(), ...(standIns ? ["-import", join(root, standIns)] : []), "-input", testFolder], { cwd: dirname(testFolder), env, stdio: ["ignore", "pipe", "pipe"] });
+  const [output, errors, exitCode] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited]);
+  const all = `${output}\n${errors}`.split(/\r?\n/);
+  const end = all.findIndex((line) => line.includes("EXAMPLES END"));
+  const lines = end < 0 ? all : all.slice(0, end);
+  const problems = lines.flatMap((line) => {
+    // Qt reports the mistakes of a worker script outside the test.
+    const [, script = "", mistake] = /^(file:\S+?):\d+(?::\d+)?: (\w*Error: .+)$/.exec(line) ?? [];
+    const worker = places.get(script);
 
-  if (code === 0 && /[1-9]\d* passed/.test(output)) return [];
+    if (worker && mistake) return [`${worker}: ${mistake}`];
 
-  const problems = [...output.matchAll(/EXAMPLE (.+?): (?:file:\S+\/)?(.+)/g)].map(([, place, message]) => `${place}: ${message}`);
+    const [, absent] = /Could not open module (file:\S+)/.exec(line) ?? [];
 
-  return problems.length > 0 ? problems : [`The QML examples did not run:\n${output}${errors}`];
+    if (absent) return [`An example of ${basename(dirname(absent))} imports ${basename(absent)}, and that file does not exist`];
+
+    const [, place, message] = /EXAMPLE (.+?): (?:file:\S+ ?)?(.+)/.exec(line) ?? [];
+
+    if (place && message) return [`${place}: ${message}`];
+
+    const [, tag, warning] = /^QWARN\s*:\s*\S*?test_example\((.+?)\) (?:file:\S+ )?(.*(?:Error:|Unable to assign|Cannot |is not a function|depends on non-NOTIFYable).*)$/.exec(line) ?? [];
+
+    return tag && warning ? [`${tag}: ${warning}`] : [];
+  });
+  const passed = Number(/(\d+) passed/.exec(output)?.[1] ?? 0);
+
+  // Two tests of Qt itself run before and after the examples.
+  if (problems.length > 0 || (exitCode === 0 && passed >= tests.length + 2)) return [...unused, ...new Set(problems)];
+
+  return [`The QML examples did not run:\n${output}${errors}`];
 };
 
-export const checkExamples = async (project: Project) => {
-  const examples = project.pages.flatMap((page) => page.examples.map((example) => ({ ...example, page })));
-  // The examples are inside the repository, so they find its packages.
-  const folder = join(project.root, ".wiki-examples");
+const NAMES: Readonly<Record<string, string>> = { typescript: "ts", javascript: "js", mjs: "js", py: "python" };
+
+export const checkExamples = async (project: Project): Promise<ExampleReport> => {
+  const { config, pages, files } = project;
+  const examples = pages.flatMap((page: Page) =>
+    page.sections.flatMap(({ key, examples: own }) => own.map((example, index): Located => ({ ...example, language: NAMES[example.language] ?? example.language, page: page.name, place: `${key}, example ${index + 1}` }))),
+  );
+  const isQml = files.some(({ path }) => path.endsWith(".qml"));
   const select = (...languages: string[]) => examples.filter(({ language }) => languages.includes(language));
-  const typescript = select("ts");
-  const qml = select("qml");
+  const parsed = select(...Object.keys(PARSERS));
+  const typed = select("ts", "tsx", "jsx", ...(isQml ? [] : ["js"]));
+  const opened = select("qml", ...(isQml ? ["js"] : []));
+  const known = new Set([...parsed, ...typed, ...opened, ...examples.filter(({ language }) => isShell(language))]);
+  const others = examples.filter((example) => !known.has(example));
+  const allowed = new Set(["text", ...(config.examples?.unchecked ?? [])]);
+  const problems = others.filter(({ language }) => !allowed.has(language)).map(({ place, language }) => `${place}: ${language ? `nothing can check ${language}. Add it to examples.unchecked in wiki.json` : "the example has no language"}`);
 
-  rmSync(folder, { recursive: true, force: true });
-  mkdirSync(folder);
+  for (const language of config.examples?.unchecked ?? []) if (!others.some((example) => example.language === language)) problems.push(`wiki.json lists ${language} in examples.unchecked, and no page has it`);
+  problems.push(...parsed.flatMap(parseExample));
 
-  try {
-    return [
-      ...select("json").flatMap(checkJson),
-      ...[...select("js"), ...typescript.filter(({ code }) => !isWhole(code))].flatMap(checkSyntax),
-      ...checkTypes(typescript.filter(({ code }) => isWhole(code)), folder),
-      ...(qml.length > 0 ? await checkQml(qml, folder, project) : []),
-    ];
-  } finally {
-    rmSync(folder, { recursive: true, force: true });
+  if (typed.length + opened.length > 0) {
+    // The examples are inside the repository, so they find its packages.
+    const folder = mkdtempSync(join(project.root, ".wiki-examples-"));
+
+    try {
+      if (typed.length > 0) problems.push(...checkTypes(typed, folder, project));
+      if (opened.length > 0) problems.push(...(await checkQml(opened, folder, project)));
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
   }
+
+  return { problems, checked: known.size, unchecked: others.filter(({ language }) => language !== "text").map(({ place }) => place) };
 };
