@@ -108,6 +108,15 @@ def list_docstrings(tree):
     return {id(node.body[0].value) for node in owners if ast.get_docstring(node, clean=False) is not None}
 
 
+def get_alias(item):
+    """`import clock.limits` gives the name `clock`."""
+    return item.asname or item.name.split(".")[0]
+
+
+def get_module(node):
+    return f"{'.' * getattr(node, 'level', 0)}{getattr(node, 'module', '') or ''}"
+
+
 def list_targets(node):
     if isinstance(node, ast.Assign):
         return node.targets
@@ -121,6 +130,8 @@ def walk(node, skipped):
             yield from walk(child, skipped)
 
 
+# A `match` also gives names. Python 3.9 does not have it.
+NAMED = (*FUNCTIONS, ast.ClassDef, ast.ExceptHandler, *(getattr(ast, name) for name in ("MatchAs", "MatchStar") if hasattr(ast, name)))
 SCOPES = (*FUNCTIONS, ast.Lambda, ast.ClassDef, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 
@@ -138,34 +149,45 @@ def list_locals(scope):
             found.add(node.id)
         elif isinstance(node, (ast.Global, ast.Nonlocal)):
             shared.update(node.names)
-        elif isinstance(node, ast.ExceptHandler) and node.name:
-            found.add(node.name)
-        elif isinstance(node, (*FUNCTIONS, ast.ClassDef)):
+        elif isinstance(node, NAMED) and node.name:
             found.add(node.name)
         if not isinstance(node, SCOPES):
             queue.extend(ast.iter_child_nodes(node))
     return found - shared
 
 
+def name_file(source):
+    """`from . import clock` and `import clock` both give the file `clock`."""
+    module, item = source.split(":")
+    return item.split(".")[-1], module.split(".")[-1]
+
+
+def walk_block(node):
+    """Gives what runs when Python reads the file: not the inside of functions and classes."""
+    yield node
+    if not isinstance(node, SCOPES):
+        for child in ast.iter_child_nodes(node):
+            yield from walk_block(child)
+
+
 def list_references(top, skipped, imports, stars):
     """Lists how a part reaches others: `own` for a name of the file, `file` for a name of another one, and `member` for a member of some value."""
     found = []
 
-    def name_file(source):
-        """`from . import clock` and `import clock` both give the file `clock`."""
-        module, item = source.split(":")
-        return item.split(".")[-1], module.split(".")[-1]
+    def add_import(source):
+        item, module = name_file(source)
+        found.append(("file", item, ""))
+        if module:
+            found.append(("file", module, item))
 
     def visit(node, hidden):
         if isinstance(node, SCOPES):
             hidden = hidden | list_locals(node)
         if isinstance(node, ast.Name) and node.id not in hidden:
-            if node.id in imports:
-                item, module = name_file(imports[node.id][0])
-                found.append(("file", item, ""))
-                if module:
-                    found.append(("file", module, item))
-            else:
+            source, always = imports.get(node.id, (None, None))
+            if source:
+                add_import(source)
+            if not always:
                 found.append(("own", "", node.id))
                 found.extend(("file", star, node.id) for star in stars)
         elif isinstance(node, ast.Attribute):
@@ -175,6 +197,9 @@ def list_references(top, skipped, imports, stars):
             if isinstance(first, ast.Name) and first.id in imports and first.id not in hidden:
                 found.append(("file", owner.attr if isinstance(owner, ast.Attribute) else name_file(imports[first.id][0])[0], node.attr))
             found.append(("member", "", node.attr))
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for item in node.names:
+                add_import(f"{get_module(node)}:{item.name}")
         for child in ast.iter_child_nodes(node):
             if id(child) not in skipped:
                 visit(child, hidden)
@@ -191,13 +216,12 @@ def list_drafts(text):
     for node in tree.body:
         targets = list_targets(node)
         if isinstance(node, (ast.Import, ast.ImportFrom)):
-            source = f"{'.' * getattr(node, 'level', 0)}{getattr(node, 'module', '') or ''}"
             for item in node.names:
                 if item.name == "*":
                     rest.append(node)
-                    stars.append(source.split(".")[-1])
+                    stars.append(get_module(node).split(".")[-1])
                 else:
-                    imports[item.asname or item.name.split(".")[0]] = (f"{source}:{item.name}", node)
+                    imports[get_alias(item)] = (f"{get_module(node)}:{item.name}", node)
         elif isinstance(node, ast.ClassDef):
             inner = [item for item in node.body if isinstance(item, (*FUNCTIONS, ast.ClassDef))]
             named.append((node.name, [node], {id(item) for item in inner}))
@@ -206,8 +230,16 @@ def list_drafts(text):
             named.append((node.name, [node], set()))
         elif len(targets) == 1 and isinstance(targets[0], ast.Name):
             named.append((targets[0].id, [node], set()))
-        else:
+        elif given := list_locals(node) | {get_alias(item) for item in walk_block(node) if isinstance(item, ast.alias)}:
+            # Such as an `if` with a function in it, or `a, b = c`.
+            named.append((f"{{{', '.join(sorted(given))}}}", [node], set()))
+        elif id(getattr(node, "value", None)) not in docstrings:
             rest.append(node)
+    # An import inside a function or an `if` is not the only one that can give the name.
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for item in node.names:
+                imports.setdefault(get_alias(item), (f"{get_module(node)}:{item.name}", None))
 
     def describe(name, nodes, inner):
         words, literals = set(), set()
@@ -232,7 +264,7 @@ def list_drafts(text):
     # A name that nothing here uses is there for other files, as in `__init__.py`.
     words = {word for draft in drafts for word in draft["words"]}
     for name, (source, node) in imports.items():
-        if name not in words and name not in counts and getattr(node, "module", "") != "__future__":
+        if node and name not in words and name not in counts and getattr(node, "module", "") != "__future__":
             module, item = source.split(":")
             item = item.split(".")[-1]
             drafts.append({"name": name, "spans": [], "origin": source, "words": [item], "literals": [], "references": [{"kind": "file", "file": item, "name": ""}, {"kind": "file", "file": module.split(".")[-1], "name": item}]})
@@ -248,4 +280,5 @@ def read(text):
 
 
 texts = json.load(io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8"))
-json.dump([read(text) for text in texts], sys.stdout)
+# `json.dump` is several times slower.
+print(json.dumps([read(text) for text in texts]))

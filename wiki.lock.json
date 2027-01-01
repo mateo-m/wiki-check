@@ -1,5 +1,5 @@
 {
- "wiki": "d975b52bab88aea9d6a104565f5f0a1a8fc6d4cc",
+ "wiki": "56ccc083933efe2c3e37cc9723775031c0e47393",
  "files": {
   ".github/workflows/ci.yml": "ee80cf35a883",
   ".github/workflows/release.yml": "4354b1f971d9",
@@ -25,8 +25,8 @@
   "src/ties.ts": "81fbb606a1c2",
   "src/tokens.ts": "86733d292a8d",
   "src/usage.ts": "b20f521d6010",
-  "tools/qmltestrunner.py": "cca2d37d1c70",
-  "tools/symbols.py": "2e6566f3f108",
+  "tools/qmltestrunner.py": "dfecb6ae20b8",
+  "tools/symbols.py": "3bfafa576c1c",
   "tsconfig.build.json": "eab9b7685508",
   "tsconfig.json": "795501b0eb8e",
   "wiki.json": "2fbe19c74b57"
@@ -563,9 +563,10 @@
     "src/symbols.ts#readWhole": "36f6b34b16fa",
     "src/symbols.ts#readWords": "2e2328b6b24c",
     "src/symbols.ts#splitFile": "74f7fc76d878",
-    "tools/qmltestrunner.py": "798c82963c27",
+    "tools/qmltestrunner.py": "59889e4ba486",
     "tools/qmltestrunner.py#arguments": "1b26c1b6a3ae",
-    "tools/qmltestrunner.py#qt": "58031ff4ce06"
+    "tools/qmltestrunner.py#qt": "58031ff4ce06",
+    "tools/qmltestrunner.py#{folder, library, run}": "8fef7fb712c2"
    }
   },
   "Getting-started#the-first-run": {
@@ -827,7 +828,7 @@
    }
   },
   "How-it-works#when-you-must-read-a-section-again": {
-   "text": "9ac027e52aa2",
+   "text": "70d1e81f3f58",
    "code": {
     "src/layout.ts#COMMENT_OR_SPACE": "e208f12fa083",
     "src/layout.ts#Edit": "9620bf3fe9d0",
@@ -926,7 +927,7 @@
    }
   },
   "How-it-works#which-code-a-section-is-about": {
-   "text": "6c7bc8e40d58",
+   "text": "c019ebbef2d7",
    "code": {
     "src/names.ts#getTypeName": "49a7f94e69d7",
     "src/names.ts#hasMistake": "9a071e3836ef",
@@ -1079,10 +1080,11 @@
     "src/tokens.ts#matchAt": "1532e887093d",
     "src/tokens.ts#readTokens": "527d871d3069",
     "src/tokens.ts#tokenize": "afde1c4edd82",
-    "tools/symbols.py": "0b4bf882dc83",
+    "tools/symbols.py": "cdfed36c5bb9",
     "tools/symbols.py#ENCODING": "0182d96874ef",
     "tools/symbols.py#FUNCTIONS": "4d58f660726c",
     "tools/symbols.py#LEGAL_NOTICE": "b281b29d8cb3",
+    "tools/symbols.py#NAMED": "886725aa002a",
     "tools/symbols.py#Places": "c30ea7bc56c5",
     "tools/symbols.py#Places.__init__": "f3bca062289b",
     "tools/symbols.py#Places.count": "a2709802a44d",
@@ -1090,16 +1092,20 @@
     "tools/symbols.py#Places.span": "09a95d317d22",
     "tools/symbols.py#SCOPES": "b1a1dacdd152",
     "tools/symbols.py#create_instruction_check": "65636ad28e9b",
+    "tools/symbols.py#get_alias": "5f71399e07e7",
+    "tools/symbols.py#get_module": "c213214a4033",
     "tools/symbols.py#keep_same": "d641f49746a1",
     "tools/symbols.py#list_docstrings": "7d9961f133ba",
-    "tools/symbols.py#list_drafts": "215e0bb1b36f",
+    "tools/symbols.py#list_drafts": "4ed4d7d8c081",
     "tools/symbols.py#list_layout": "b68522c7753a",
-    "tools/symbols.py#list_locals": "5d7bb9ece3c1",
-    "tools/symbols.py#list_references": "e2057b6743b6",
+    "tools/symbols.py#list_locals": "c01968a8aa58",
+    "tools/symbols.py#list_references": "28f18945a8dc",
     "tools/symbols.py#list_targets": "b4e3daf77a0b",
+    "tools/symbols.py#name_file": "c14fd05fb076",
     "tools/symbols.py#read": "1d29cc110461",
     "tools/symbols.py#texts": "ad3b1bccb1e9",
-    "tools/symbols.py#walk": "dd30bc9e5d7b"
+    "tools/symbols.py#walk": "dd30bc9e5d7b",
+    "tools/symbols.py#walk_block": "9ee92ac42e04"
    }
   },
   "Limits": {

@@ -94,13 +94,24 @@ describe("a Python file", () => {
     ["a member of a file", "from . import limits\n\ndef run():\n    return limits.least()\n", ["clock/limits.py#least"]],
     ["a member of a file with its full name", "import clock.limits\n\ndef run():\n    return clock.limits.least()\n", ["clock/limits.py#least"]],
     ["a name from everything", "from .limits import *\n\ndef run():\n    return most()\n", ["clock/limits.py#most"]],
+    ["an import inside the function", "def run():\n    from . import limits\n    return limits.least()\n", ["clock/limits.py#least"]],
+    ["a name that an if gives", "import sys\nif sys.platform == 'win32':\n    def lock():\n        return 1\nelse:\n    def lock():\n        return 2\n\ndef run():\n    return lock()\n", ["clock/main.py#{lock}"]],
+    ["an import that can fail", "try:\n    from .limits import most\nexcept ImportError:\n    from .limits import least as most\n\ndef run():\n    return most()\n", ["clock/limits.py#most", "clock/main.py#{most}"]],
+    ["one of several names", "start, stop = 1, 2\n\ndef run():\n    return stop\n", ["clock/main.py#{start, stop}"]],
   ])("uses %s", (_name, text, used) => {
     expect(listIn(text)).toEqual([...used]);
+  });
+
+  test("an import that can fail uses both of its files", () => {
+    const text = "try:\n    from .limits import most\nexcept ImportError:\n    from .limits import least as most\n";
+
+    expect(listUsed({ ...FILES, "clock/main.py": text }, "clock/main.py#{most}")).toEqual(["clock/limits.py#least", "clock/limits.py#most"]);
   });
 
   test.each<[string, string]>([
     ["a member of another value", "from .limits import most\n\ndef run(value):\n    return value.most\n"],
     ["a parameter", "from .limits import most\n\ndef run(most):\n    return most\n"],
+    ["a name of a match", "from .limits import most\n\ndef run(value):\n    match value:\n        case [most, *_]:\n            return most\n"],
     ["a variable", "from .limits import most\n\ndef run():\n    most = 2\n    return [most for other in range(most)]\n"],
   ])("does not use %s", (_name, text) => {
     expect(listIn(text)).toEqual([]);

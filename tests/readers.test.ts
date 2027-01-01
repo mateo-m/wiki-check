@@ -67,6 +67,7 @@ describe("the hash of a file", () => {
     ["the later lines of a license", "a.js", "// MIT License\n// one\nvar a = 1;", "// MIT License\n// two\nvar a = 1;"],
     ["a license in QML", "a.qml", "// Copyright One\nItem { }", "// Copyright Two\nItem { }"],
     ["a license at the end of QML", "a.qml", "Item { }\n// SPDX-License-Identifier: MIT", "Item { }\n// SPDX-License-Identifier: ISC"],
+    ["the description of a Python file", "a.py", '"""One"""\na = 1\n', '"""Two"""\na = 1\n'],
     ["a license in Python", "a.py", "# Copyright One\na = 1\n", "# Copyright Two\na = 1\n"],
     ["the later lines of a license in Python", "a.py", "# MIT License\n# one\na = 1\n", "# MIT License\n# two\na = 1\n"],
     ["a comment for the whole function", "a.ts", "/* @__NO_SIDE_EFFECTS__ */\nfunction a() {}", "function a() {}"],
@@ -114,11 +115,11 @@ describe("the hash of a file", () => {
 
       return { path, text, at, line: text.split("\n")[text.slice(0, at).split("\n").length - 1] ?? "", after: `${text.slice(0, at)}${text[at] === "q" ? "z" : "q"}${text.slice(at + 1)}` };
     }).filter(({ text, at, line }) => /\S/.test(text[at] ?? "") && !/\/\/|\/\*|^\s*\*|#|"version"/.test(line));
-    const before = readCode(edits);
+    const before = new Map(readCode(files).map((file) => [file.path, JSON.stringify(toHashes(file))]));
     const after = readCode(edits.map(({ path, after: text }) => ({ path, text })));
 
     expect(edits.length).toBeGreaterThan(300);
-    expect(edits.filter((_, index) => JSON.stringify(toHashes(before[index])) === JSON.stringify(toHashes(after[index]))).map(({ path, line }) => `${path}: ${line}`)).toEqual([]);
+    expect(edits.filter(({ path }, index) => before.get(path) === JSON.stringify(toHashes(after[index]))).map(({ path, line }) => `${path}: ${line}`)).toEqual([]);
   }, 30_000);
 
   test("a file that nothing can read is one part", () => {
