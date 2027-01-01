@@ -23,7 +23,9 @@ const CLOSE = new Set(["}", ")", "]"]);
 const MODIFIERS = new Set(["default", "readonly", "required", "final", "override", "virtual"]);
 const WORD = /^[\p{L}_$]/u;
 /** An expression goes on when a line ends with one of these, or when the next line starts with one of the second list. */
-const GOES_ON = /^(?:[-+*/%&|^!~<>=?:.,]+|instanceof|in|typeof|new|void|return)$/;
+const GOES_ON = /^(?:(?!\+\+$|--$)[-+*/%&|^!~<>=?:.,]+|instanceof|in|typeof|new|void|return|else|do)$/;
+/** Their statement can be on the line behind the brackets. */
+const CONDITIONS = new Set(["if", "while", "for", "with"]);
 const CONTINUES = /^(?:[-*/%&|^<>=?:.,]+|\+|instanceof|in|else|catch|finally)$/;
 
 export const parseQml = (text: string): { readonly header: readonly Token[]; readonly root: QmlObject | null; readonly tokens: readonly Token[]; /** `false` when a part is no QML that this reader knows. */ readonly isRight: boolean; /** `true` when a comment could be code, or the other way around. */ readonly isUnclear: boolean } => {
@@ -45,13 +47,17 @@ export const parseQml = (text: string): { readonly header: readonly Token[]; rea
   };
 
   const skipExpression = () => {
+    const first = position;
+
     while (position < tokens.length && (peek() !== ";" || peek(1) === "else") && peek() !== "}") {
+      const isCondition = peek() === "(" && position > first && CONDITIONS.has(peek(-1));
+
       if (OPEN.has(peek())) skipBrackets();
       else position++;
 
       const before = tokens[position - 1];
 
-      if (before?.isLast && !GOES_ON.test(before.text) && !CONTINUES.test(peek())) break;
+      if (before?.isLast && !isCondition && !GOES_ON.test(before.text) && !CONTINUES.test(peek())) break;
     }
     if (peek() === ";") position++;
   };

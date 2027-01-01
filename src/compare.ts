@@ -119,7 +119,7 @@ const updateTable = (entry: Entry, token: Tokens.Table | null, missing: readonly
     rows.push(columns.map((column) => createCell(member, column, "")));
   }
 
-  return { raw: [createRow(titles), createRow(titles.map(() => "---")), ...rows.map(createRow)].join("\n"), problems };
+  return { raw: [createRow(titles.map(escapeCell)), createRow(titles.map(() => "---")), ...rows.map(createRow)].join("\n"), problems };
 };
 
 const updateCode = (language: string, code: string): string => {

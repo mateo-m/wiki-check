@@ -3,7 +3,7 @@ import { basename, dirname, join } from "node:path";
 import ts from "typescript";
 
 import type { Api } from "./api.js";
-import { addNameChecks, addScriptCheck } from "./names.js";
+import { CLOSED_TYPES, addNameChecks, addScriptCheck, getTypeName } from "./names.js";
 import type { Example, Page } from "./pages.js";
 import { type Project, TEMPORARY_FOLDER } from "./project.js";
 import { parseQml } from "./qml.js";
@@ -23,6 +23,9 @@ TestCase {
 
     property var opened: []
 
+    // The test writes one line for each mistake.
+    function explain(component) { return component.errorString().trim().split("\\n").join(" | "); }
+
     name: "examples"
     when: windowShown
 
@@ -31,11 +34,11 @@ TestCase {
     function test_example(data) {
         var component = Qt.createComponent(data.file);
 
-        if (component.status !== Component.Ready) fail("EXAMPLE " + data.tag + ": " + component.errorString());
+        if (component.status !== Component.Ready) fail("EXAMPLE " + data.tag + ": " + explain(component));
 
         var object = component.createObject(examples);
 
-        if (!object) fail("EXAMPLE " + data.tag + ": " + component.errorString());
+        if (!object) fail("EXAMPLE " + data.tag + ": " + explain(component));
         opened.push(object);
         if (data.isWorker) tryVerify(function () { return object.isChecked; }, 5000, "EXAMPLE " + data.tag + ": the worker script did not run to its end");
         else wait(20);
@@ -56,6 +59,13 @@ const completeQml = (code: string, header: string) => {
   if (!code.includes("{")) return `import QtQuick 2.15\n${code}Item {}\n`;
 
   return isWhole(code) ? code : `${header}\n${code}`;
+};
+
+/** A type such as `Component` takes no new properties, and an example can show only its imports. */
+export const canInsertAtRoot = (code: string) => {
+  const { root } = parseQml(code);
+
+  return root !== null && !CLOSED_TYPES.has(getTypeName(root.type));
 };
 
 /** Puts code behind the open bracket of the root object, and not behind one in a comment or an import. */
@@ -163,6 +173,20 @@ const findRunner = () => {
 const toUrl = (path: string) => `file:///${path.replaceAll("\\", "/").replace(/^\//, "")}`;
 
 /** Opens each example in Qt. Examples with a file name share a folder, so they can use each other. */
+/** An example without a name gets one of these, and its lines can have moved. */
+const GENERATED = /^Example\d+\./;
+
+/** The mistakes that Qt gives for one example, without the temporary folder. */
+const explain = (message: string) => {
+  const mistakes = message.replace(/' returned FALSE\. \(\)$/, "").split(" | ").map((text) =>
+    text.trim().replace(/^file:\S*\/([^/\s]+?):(\d+)(?::-?\d+)? /, (_all, file: string, line: string) => (GENERATED.test(file) ? "" : `${file}, line ${line}: `)),
+  );
+  // Qt gives the reason on a line of its own.
+  const reasons = mistakes.filter((text) => !/\bfile:\S+ unavailable$/.test(text));
+
+  return reasons.length > 0 ? reasons : mistakes;
+};
+
 const checkQml = async (examples: readonly Located[], folder: string, { root, config }: Project, api: Api): Promise<readonly string[]> => {
   const external = Object.values(config.external ?? {}).flat();
   const { header = "import QtQuick 2.15", folders = {}, standIns, values = {} } = config.examples ?? {};
@@ -229,11 +253,11 @@ const checkQml = async (examples: readonly Located[], folder: string, { root, co
 
     if (absent) return [`An example of ${basename(dirname(absent))} imports ${basename(absent)}, and that file does not exist`];
 
-    const [, place, message] = /EXAMPLE (.+?): (?:file:\S+ ?)?(.+)/.exec(line) ?? [];
+    const [, place, message] = /EXAMPLE (.+?): (.+)/.exec(line) ?? [];
 
-    if (place && message) return [`${place}: ${message}`];
+    if (place && message) return explain(message).map((mistake) => `${place}: ${mistake}`);
 
-    const [, tag, warning] = /^QWARN\s*:\s*\S*?test_example\((.+?)\) (?:file:\S+ )?(.*(?:Error:|Unable to assign|Cannot |is not a function|depends on non-NOTIFYable).*)$/.exec(line) ?? [];
+    const [, tag, warning] = /^QWARN\s*:\s*\S*?test_example\((.+?)\) (?:file:\S+ )?(.*(?:Error:|Unable to assign|Cannot |is not a function|depends on non-NOTIFYable|was not initialized).*)$/.exec(line) ?? [];
 
     return tag && warning ? [`${tag}: ${warning}`] : [];
   });

@@ -50,6 +50,14 @@ const listGitFiles = (folder: string, ...args: string[]) => readGit(folder, "ls-
 /** The files that Git has or can get. What Git ignores exists only on this computer. */
 const listFiles = (folder: string): readonly string[] => [...new Set([...listGitFiles(folder, "--cached"), ...listGitFiles(folder, "--others", "--exclude-standard").filter((path) => !path.startsWith(TEMPORARY_FOLDER))])];
 
+/** The files whose line ends Git never changes, such as the example of a protocol with `-text` in `.gitattributes`. */
+const listExact = (folder: string, paths: readonly string[]): ReadonlySet<string> => {
+  const { stdout } = Bun.spawnSync(["git", "-C", folder, "check-attr", "-z", "--stdin", "text"], { stdin: Buffer.from(paths.join("\0")) });
+  const parts = stdout.toString().split("\0");
+
+  return new Set(parts.filter((_, index) => index % 3 === 0 && parts[index + 2] === "unset"));
+};
+
 /** Two different files never have the same text here. */
 const readText = (path: string) => {
   const bytes = readFileSync(path);
@@ -117,12 +125,18 @@ export const readProject = (root: string, wikiFolder: string): Project => {
 
   const wikiFiles = listFiles(wikiFolder);
   const paths = listFiles(root);
+  const exact = listExact(root, paths);
 
   return {
     ...{ root, wikiFolder, config: readConfig(readFileSync(join(root, CONFIG_FILE), "utf8")), repository },
     pages: readPages(root, wikiFolder, wikiFiles),
     wikiFiles: wikiFiles.filter((path) => !PAGE.test(path)),
-    files: paths.map((path) => ({ path, text: readText(join(root, path)) })),
+    files: paths.map((path) => {
+      const text = readText(join(root, path));
+
+      // Git can give the same file other line ends on another computer.
+      return { path, text: exact.has(path) ? text : text.replaceAll("\r\n", "\n") };
+    }),
     paths: new Set(paths),
   };
 };

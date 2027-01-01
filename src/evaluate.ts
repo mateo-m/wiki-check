@@ -2,19 +2,20 @@ import type { Tokens } from "marked";
 
 import { isOwnLink } from "./compare.js";
 import { readConfig } from "./config.js";
-import { checkExamples, insertAtRoot } from "./examples.js";
+import { canInsertAtRoot, checkExamples, insertAtRoot } from "./examples.js";
 import { type Loaded, listProblems } from "./load.js";
 import { createEntries, listChanges } from "./lock.js";
+import { canStillOpen } from "./names.js";
 import { type Example, type Page, type Section, readPage } from "./pages.js";
-import { CONFIG_FILE, matchPart, matchPath } from "./project.js";
+import { CONFIG_FILE, type Project, matchPart, matchPath } from "./project.js";
 import { type CodeFile, type SourceFile, readCode } from "./symbols.js";
 import { isShell, tieSections } from "./ties.js";
 import { tokenize } from "./tokens.js";
 
 type Damage = { readonly path: string; readonly line: number; readonly from: string; readonly to: string; readonly text: string; /** An import counts where the code uses it. */ readonly isImport: boolean };
 
-/** How many mistakes the eval made, and the ones that nothing noticed. */
-export type Result = { readonly made: number; readonly unnoticed: readonly string[] };
+/** How many mistakes the eval made, the ones that nothing noticed, and the places where it has no right way to make one. */
+export type Result = { readonly made: number; readonly unnoticed: readonly string[]; readonly untried?: readonly string[] };
 
 export type CodeResult = {
   readonly code: Result;
@@ -35,11 +36,11 @@ const TEXTS = /"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/;
 const PYTHON_COMMENT = /(?<comment>#[^\n]*|"""[^]*?"""|'''[^]*?''')/;
 const HASH_COMMENT = /(?<comment>(?<!\S)#[^\n]*)/;
 const ONLY_COMMENTS = /^(?:\s|\/\/[^\n]*(?:\n|$)|\/\*[^]*?\*\/)*$/;
-const PARTS = /\b0[xX][\da-fA-F_]+\b|\b\d[\d_]*(?:\.\d+)?\b|===|!==|=>|==|!=|<=|>=|&&|\|\||\b(?:true|false|True|False|and|or)\b|[A-Za-z_$][\w$]*|[<>+*%-]/;
+const PARTS = /\b0[xX][\da-fA-F_]+\b|\b\d[\d_]*(?:\.\d+)?\b|===|!==|=>|\+\+|--|==|!=|<=|>=|&&|\|\||\b(?:true|false|True|False|and|or)\b|[A-Za-z_$][\w$]*|[<>+*%-]/;
 /** The names can stand on their own lines between brackets. */
 const IMPORT = /^[ \t]*(?:import|from|\.import|\.pragma|pragma)\b(?:[^\n;({]*[({][^)}]*[)}])?/gm;
 const SWAPS: Readonly<Record<string, string>> = {
-  ...{ "===": "!==", "!==": "===", "==": "!=", "!=": "==", "<=": ">", ">=": "<", "&&": "||", "||": "&&", "<": ">=", ">": "<=", "+": "-", "-": "+", "*": "+", "%": "*" },
+  ...{ "===": "!==", "!==": "===", "==": "!=", "!=": "==", "<=": ">", ">=": "<", "&&": "||", "||": "&&", "<": ">=", ">": "<=", "++": "--", "--": "++", "+": "-", "-": "+", "*": "+", "%": "*" },
   ...{ true: "false", false: "true", True: "False", False: "True", and: "or", or: "and" },
 };
 
@@ -48,15 +49,14 @@ const KEYWORDS = new Set(
   "abstract alias any as async await boolean break case catch class const continue debugger declare default delete do else enum export extends finally for from function get if implements import in infer instanceof interface is keyof let module namespace never new null number of on pragma private property protected public readonly required return satisfies set signal static string super switch symbol this throw try type typeof undefined unknown var void while with yield".split(" "),
 );
 
-/** Types of QML that stand for each other in a valid file. */
-const QML_TYPES: Readonly<Record<string, string>> = { Item: "Rectangle", Rectangle: "Item", Row: "Column", Column: "Row", int: "real", real: "int", string: "var", bool: "var", var: "string", url: "string", color: "string" };
+/** Types of a QML property that can take the values of each other. */
+const QML_TYPES: Readonly<Record<string, string>> = { int: "real", real: "int", string: "var", bool: "var", var: "string", url: "string", color: "string" };
 
 /** `others` has the names of the same file. One of them makes a mistake that leaves a valid file, and a new name does that only sometimes. */
-const damage = (part: string, others: readonly string[], isQml: boolean): string | null => {
-  if (isQml && Object.hasOwn(QML_TYPES, part)) return QML_TYPES[part] ?? null;
+const damage = (part: string, others: readonly string[]): string | null => {
   if (KEYWORDS.has(part)) return null;
   if (Object.hasOwn(SWAPS, part)) return SWAPS[part] ?? null;
-  if (/^\d/.test(part)) return `${part}1`;
+  if (/^\d/.test(part)) return /^0x/i.test(part) ? `${part}1` : `1${part}`;
   if (/^["']/.test(part)) return `${part.slice(0, -1)}x${part.at(-1)}`;
 
   if (!/^[A-Za-z_$]/.test(part)) return null;
@@ -64,7 +64,22 @@ const damage = (part: string, others: readonly string[], isQml: boolean): string
   const isType = /^[A-Z]/.test(part);
   const like = others.filter((name) => /^[A-Z]/.test(name) === isType);
 
-  return like.length > 1 && !(isQml && isType) ? (like[(like.indexOf(part) + 1) % like.length] ?? null) : `${part}X`;
+  return like.length > 1 ? (like[(like.indexOf(part) + 1) % like.length] ?? null) : `${part}X`;
+};
+
+/** Qt does not open a file with a wrong type, a wrong name in front of a value, or a name that is there twice. Those places get another mistake, or none. */
+const damageQml = (part: string, before: string, after: string, others: readonly string[]): string | null => {
+  const isName = /^[A-Za-z_$]/.test(part);
+  const line = before.slice(before.lastIndexOf("\n") + 1);
+
+  if (/\bproperty\s+$/.test(before)) return Object.hasOwn(QML_TYPES, part) ? (QML_TYPES[part] ?? null) : null;
+  if (/\bproperty\s+[\w.<>]+\s+$|\b(?:signal|function)\s+$|\bid\s*:\s*$/.test(before)) return KEYWORDS.has(part) ? null : `${part}X`;
+  // A rectangle has all that an item has.
+  if (isName && /^\s*\{/.test(after)) return part === "Item" ? "Rectangle" : null;
+  if (isName && (/^(?:\.\w+)*\s*:/.test(after) || /\bon\s+$|\balias\b/.test(line) || /^\s*signal\b/.test(line))) return null;
+  if (/^["']/.test(part) && /color\w*\s*:\s*$/i.test(before)) return part.slice(1, -1) === "teal" ? '"navy"' : '"teal"';
+
+  return damage(part, others.filter((name) => !Object.hasOwn(QML_TYPES, name)));
 };
 
 const blank = (text: string) => text.replace(/[^\n]/g, " ");
@@ -94,7 +109,7 @@ const hideComments = (path: string, text: string) => {
  * Makes one mistake after the other in a file. It finds the places with its own pattern, and not with the readers of
  * the code, so it also reaches the places that a reader misses.
  */
-const damageCode = ({ path, text }: SourceFile): readonly Damage[] => {
+export const damageCode = ({ path, text }: SourceFile): readonly Damage[] => {
   const clean = hideComments(path, text);
   const lines = text.split("\n");
   const findLine = (index: number) => text.slice(0, index).split("\n").length;
@@ -107,8 +122,8 @@ const damageCode = ({ path, text }: SourceFile): readonly Damage[] => {
     // Each release changes the version, so the lock leaves it out on purpose.
     const isVersion = /(?:^|\/)(?:package\.json|pyproject\.toml)$/.test(path) && /\bversion"?\s*[:=]\s*$/.test(text.slice(0, index));
     const line = findLine(index);
-    // Qt has no other module to take in its place.
-    const to = isVersion || (isQml && isImport(line)) ? null : damage(from, names, isQml);
+    // Qt has no other module to take in its place, so an import comes twice below.
+    const to = isVersion || (isQml && isImport(line)) ? null : isQml ? damageQml(from, clean.slice(0, index), clean.slice(index + from.length), names) : damage(from, names);
 
     return to === null ? [] : [{ path, line, from, to, isImport: isImport(line), text: `${text.slice(0, index)}${to}${text.slice(index + from.length)}` }];
   });
@@ -116,7 +131,15 @@ const damageCode = ({ path, text }: SourceFile): readonly Damage[] => {
   const removed = lines.flatMap((from, index) => {
     if (!/\w/.test(cleanLines[index] ?? "")) return [];
 
-    return [{ path, line: index + 1, from: from.trim(), to: "no line", isImport: isImport(index + 1), text: lines.filter((_, other) => other !== index).join("\n") }];
+    const place = { path, line: index + 1, isImport: isImport(index + 1) };
+
+    if (isQml && place.isImport) {
+      const again = `${from.replace(/\s*;?\s*$|\s+as\s.*$/, "")} as WikiCheckAgain`;
+
+      return /^\s*import\b/.test(from) ? [{ ...place, from: from.trim(), to: `also ${again.trim()}`, text: lines.toSpliced(index, 0, again).join("\n") }] : [];
+    }
+
+    return [{ ...place, from: from.trim(), to: "no line", text: lines.toSpliced(index, 1).join("\n") }];
   });
 
   return [...words, ...removed];
@@ -154,7 +177,9 @@ export const evaluateCode = ({ project, code, api, ties }: Loaded): CodeResult =
     return { changes: listChanges(accepted, createEntries(project, files, now), now.symbols), hasProblem: now.problems.some((problem) => !ties.problems.includes(problem)) };
   };
 
-  const isValid = ({ path }: CodeFile, text: string) => {
+  const isValid = ({ path, isOpaque }: CodeFile, text: string) => {
+    if (isOpaque) return false;
+    if (path.endsWith(".qml")) return canStillOpen(findText(path).text, text);
     if (path !== CONFIG_FILE) return true;
     try {
       readConfig(text);
@@ -181,7 +206,7 @@ export const evaluateCode = ({ project, code, api, ties }: Loaded): CodeResult =
     const isCode = symbols.some((symbol) => symbol.isCode);
     const result = isCode ? results.code : results.settings;
 
-    if (after.isOpaque || !isValid(after, text)) {
+    if (!isValid(after, text)) {
       broken++;
       continue;
     }
@@ -239,33 +264,51 @@ const listWrongCells = (page: Page): readonly Mistake[] =>
     }),
   );
 
-/** Hides the examples and the comments, which can have the same words as the text. */
-const hideOthers = (text: string) => text.replace(/^([ \t]*)(`{3,}|~{3,})[^]*?(?:^[ \t]*\2[`~]*[ \t]*$|(?![^]))|<!--[^]*?(?:-->|(?![^]))/gm, blank);
+/** A word that nothing in the project or the wiki has, so no wrong name or link leads to a real place by chance. */
+const findUnused = ({ files, pages, wikiFiles, paths }: Project) => {
+  const all = [...files.map(({ text }) => text), ...pages.flatMap(({ parts }) => parts), ...wikiFiles, ...paths].join("\n").toLowerCase();
+
+  for (let count = 1; ; count++) if (!all.includes(`gone${count}`)) return `Gone${count}`;
+};
+
+/**
+ * Puts a wrong word in the place of a name or a link. The same word can also be in an example, a quote or the text of a link, so the reader of the page decides which place is the right one.
+ */
+const createMistake = (page: Page, section: Section, list: "codes" | "links", from: string, to: string): Mistake | null => {
+  const text = page.parts.join("");
+  const number = page.sections.indexOf(section);
+
+  // A link of a wiki can have spaces, and HTML has another way to write some signs.
+  for (const word of new Set([from, from.replaceAll("-", " "), from.replaceAll("&", "&amp;")])) {
+    for (let at = text.indexOf(word); at >= 0; at = text.indexOf(word, at + 1)) {
+      const wrong = readPage(page.name, `${text.slice(0, at)}${to}${text.slice(at + word.length)}`, page.file);
+
+      if (wrong.sections.length === page.sections.length && wrong.sections[number]?.[list].includes(to)) return { page, key: section.key, at, from: word, to };
+    }
+  }
+
+  return null;
+};
+
+type Attempt = { readonly list: "codes" | "links"; readonly from: string; readonly to: string };
 
 /** One wrong name in the text of a section. Nothing compares the names of a section that is not about this code. */
-const findWrongName = ({ marks, codes, text: whole }: Section, external: readonly string[]) => {
-  const text = hideOthers(whole);
-  const word = marks?.includes("none") ? undefined : codes.find((name) => /^[A-Za-z]\w*(?:\.\w+)*(?:\(.*\))?$/.test(name) && name.length > 3 && !external.includes(name) && text.includes(`\`${name}\``));
+const listWrongNames = ({ marks, codes }: Section, external: readonly string[], unused: string): readonly Attempt[] => {
+  const name = marks?.includes("none") ? undefined : codes.find((text) => /^[A-Za-z]\w*(?:\.\w+)*(?:\(.*\))?$/.test(text) && text.length > 3 && !external.includes(text));
 
-  return word === undefined ? [] : [{ index: text.indexOf(`\`${word}\``) + 1, from: word, to: word.replace(/^[\w.]+/, "$&Xq") }];
+  return name === undefined ? [] : [{ list: "codes", from: name, to: name.replace(/^[\w.]+/, `$&${unused}`) }];
 };
 
 /** A wrong page or file, and a wrong place in it. */
-const listWrongLinks = ({ links, text: whole }: Section, isOwn: (link: string) => boolean) => {
-  const text = hideOthers(whole);
-
-  return [...new Set(links)].filter(isOwn).flatMap((link) => {
-    const found = new RegExp(`(?<=\\]\\(<?|["'=]|\\]:\\s*<?)${escape(link)}(?![^)"'\\s>])`).exec(text);
+const listWrongLinks = ({ links }: Section, isOwn: (link: string) => boolean, unused: string): readonly Attempt[] =>
+  [...new Set(links)].filter(isOwn).flatMap((link) => {
     const [, path = "", query = "", anchor = ""] = /^([^?#]*)(\?[^#]*)?(#.*)?$/.exec(link) ?? [];
 
-    if (!found) return [];
-
     return [
-      ...(path === "" ? [] : [`${path.endsWith("/wiki") ? `${path}/Gone` : path.replace(/\/?$/, "-gone")}${query}${anchor}`]),
-      ...(anchor === "" ? [] : [`${path}${query}${anchor}${/^#L\d/.test(anchor) ? "999999" : "-gone"}`]),
-    ].map((to) => ({ index: found.index, from: link, to }));
+      ...(path === "" ? [] : [`${path.endsWith("/wiki") ? `${path}/${unused}` : path.replace(/\/?$/, unused)}${query}${anchor}`]),
+      ...(anchor === "" ? [] : [`${path}${query}${anchor}${/^#L\d/.test(anchor) ? "999999" : unused}`]),
+    ].map((to): Attempt => ({ list: "links", from: link, to }));
   });
-};
 
 /** A call with an option that no program has. */
 const listWrongCalls = ({ examples, text }: Section, commands: readonly string[]) =>
@@ -280,6 +323,8 @@ const listWrongCalls = ({ examples, text }: Section, commands: readonly string[]
 export const evaluatePages = (loaded: Loaded): Result => {
   const { project, code, api } = loaded;
   const external = Object.values(project.config.external ?? {}).flat();
+  const unused = findUnused(project);
+  const untried: string[] = [];
   const mistakes = project.pages.flatMap((page): readonly Mistake[] => {
     const text = page.parts.join("");
     let end = 0;
@@ -291,7 +336,15 @@ export const evaluatePages = (loaded: Loaded): Result => {
 
         end = start + section.text.length;
 
-        return [...findWrongName(section, external), ...listWrongLinks(section, (link) => isOwnLink(project, link)), ...listWrongCalls(section, api.commands.map(({ name }) => name))].map(({ index, from, to }) => ({ page, key: section.key, at: start + index, from, to }));
+        const words = [...listWrongNames(section, external, unused), ...listWrongLinks(section, (link) => isOwnLink(project, link), unused)].flatMap(({ list, from, to }) => {
+          const mistake = createMistake(page, section, list, from, to);
+
+          if (!mistake) untried.push(`${section.key}: ${from}`);
+
+          return mistake ?? [];
+        });
+
+        return [...words, ...listWrongCalls(section, api.commands.map(({ name }) => name)).map(({ index, from, to }) => ({ page, key: section.key, at: start + index, from, to }))];
       }),
     ];
   });
@@ -306,12 +359,13 @@ export const evaluatePages = (loaded: Loaded): Result => {
     return listProblems({ project: changed, code, api, ties: tieSections(changed, code, api) }).every((problem) => !problem.startsWith(`${name}:`));
   });
 
-  return { made: chosen.length, unnoticed: unnoticed.map(({ key, from, to }) => `${key}: ${from} → ${to}`) };
+  return { made: chosen.length, unnoticed: unnoticed.map(({ key, from, to }) => `${key}: ${from} → ${to}`), untried: [...new Set(untried)] };
 };
 
 /** Gives each example a name that does not exist, all in one run, and expects that the check finds each one. */
 export const evaluateExamples = async ({ project, api }: Loaded): Promise<Result> => {
   const expected: string[] = [];
+  const untried: string[] = [];
 
   const addMistake = ({ language, code }: Example) => {
     const name = `wikiCheckGone${expected.length}`;
@@ -328,7 +382,10 @@ export const evaluateExamples = async ({ project, api }: Loaded): Promise<Result
     sections: page.sections.map((section) => ({
       ...section,
       examples: section.examples.map((example) => {
-        const wrong = example.code.includes("{") || example.language !== "qml" ? addMistake(example) : null;
+        const hasPlace = example.language !== "qml" || canInsertAtRoot(example.code);
+        const wrong = hasPlace ? addMistake(example) : null;
+
+        if (!hasPlace) untried.push(`an example of ${section.key}`);
 
         if (!wrong) return example;
         expected.push(`${wrong.name}|${section.key}`);
@@ -338,12 +395,12 @@ export const evaluateExamples = async ({ project, api }: Loaded): Promise<Result
     })),
   }));
 
-  if (expected.length === 0) return { made: 0, unnoticed: [] };
+  if (expected.length === 0) return { made: 0, unnoticed: [], untried };
 
   const { problems } = await checkExamples({ ...project, pages }, api);
 
   return {
-    made: expected.length,
+    ...{ made: expected.length, untried },
     unnoticed: expected.flatMap((item) => {
       const [name = "", key = ""] = item.split("|");
 

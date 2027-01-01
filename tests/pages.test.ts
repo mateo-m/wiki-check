@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 
 import { listProblems } from "../src/load.js";
+import { readPage } from "../src/pages.js";
 import { runGit } from "../src/project.js";
 import { type FileName, acceptAll, change, listKeys, read, root, run, useProject, write } from "./clock.js";
 
@@ -45,6 +46,13 @@ describe("a wrong page", () => {
     ["an address that only looks like the wiki", "README.md", "clock/wiki/Types#hand", "clock/wikis/Types", "no such page"],
     ["a link to an anchor in a comment", ".wiki/Home.md", "## Licence", "[Own](#own) <!-- <a name=\"own\"></a> -->\n\n## Licence", "no such section"],
     ["an option before its subcommand", ".wiki/Library.md", "clock make \\\n  --name Paris", "clock --name Paris make", "clock takes --name only after make"],
+    ["an unknown subcommand of a script without run", ".wiki/Library.md", "bun run wind", "bun wind:all nonsense", "clock does not know nonsense"],
+    ["an unknown option of a script without run", ".wiki/Library.md", "bun run wind", "pnpm wind --typo", "clock has no option --typo"],
+    ["an attribute that only ends with id", ".wiki/Home.md", "## Licence", '<span data-id="ghost">Hi</span> [Own](#ghost)\n\n## Licence', "no such section"],
+    ["an id in the text of an attribute", ".wiki/Home.md", "## Licence", "<div title='id=\"ghost\"'>Hi</div>\n\n[Own](#ghost)\n\n## Licence", "no such section"],
+    ["a link to very many lines", "README.md", "main/src/index.ts", "main/src/index.ts#L1-L999999999", "the file ends at line 3"],
+    ["a link to a line that no computer can count", "README.md", "main/src/index.ts", "main/src/index.ts#L9007199254740992", "the file ends at line 3"],
+    ["a link to lines from a wrong end to the start", "README.md", "main/src/index.ts", "main/src/index.ts#L900-L2", "the file ends at line 3"],
     ["an unknown option of a script", ".wiki/Library.md", "bun run wind", "bun run wind --typo", "clock has no option --typo"],
     ["an unknown option of the file that wiki.json starts", ".wiki/Library.md", "bun run wind", "bun ./src/cli.ts stop --typo", "clock has no option --typo"],
     ["a link out of the wiki", ".wiki/Home.md", "(Types)", "(../package.json)", "no such page"],
@@ -143,6 +151,32 @@ test("an example can be a file in a folder", () => {
   change(".wiki/Home.md", "the hand](Types#hand)", "the hand](Types#hand)\n\n1. Write `tools/build.ts`:\n\n\t```ts\n\texport const a = 1;\n\t```\n");
   change(".wiki/Types.md", "`Hand.start`", "`Hand.start`, `build.ts` and `tools/build.ts`");
   expect(listProblems(read()).join("\n")).not.toContain("build.ts");
+});
+
+test.each([
+  "Text <!-- code: a -->\n",
+  "## Title <!-- code: a -->\n",
+  "- item\n\n  <!-- code: a -->\n",
+  "> <!-- code: a -->\n",
+  "<div><!-- code: a --></div>\n",
+  "<!-- code: a --> <!-- also code: b -->\n",
+  "<!-- code: a --> text\n",
+  "<!-- Code: a -->\n",
+  "<!-- codes: a -->\n",
+  "<!-- code : a -->\n",
+  "<!-- code: -->\n",
+  "<!-- api Options -->\n",
+  "<!-- code: a\n",
+])("no marker is skipped: %j", (text) => {
+  expect(() => readPage("Home", text)).toThrow("is not a marker");
+});
+
+test.each(["<!-- code: none, a -->\n", "<!-- code: none -->\n\n<!-- also code: a -->\n", "<!-- also code: none -->\n"])("none stands alone: %j", (text) => {
+  expect(() => readPage("Home", text)).toThrow("none");
+});
+
+test("a marker in code is only text", () => {
+  expect(readPage("Home", "`<!-- code: a -->`\n\n```html\n<!-- codes: a -->\n```\n").sections[0]?.marks).toBe(null);
 });
 
 test("a type that adds nothing to the type that it extends needs only its marker", () => {

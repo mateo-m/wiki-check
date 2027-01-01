@@ -184,10 +184,29 @@ const readExports = (files: Files, root: string, path: string): readonly Entry[]
   // The compiler adds parts that nobody wrote, and other versions of it add other ones.
   const clean = (text: string) => text.replaceAll("<ArrayBufferLike>", "").replaceAll(/[,;] \}/g, " }").replace(/(\?: [^;,(){}]+?) \| undefined(?=[;,)])/g, "$1");
   const showType = (type: ts.Type) => clean(checker.typeToString(type, source, format));
+  const listChoices = (type: ts.Type) => (type.isUnion() ? type.types : [type]).filter(({ flags }) => !(flags & ts.TypeFlags.Undefined));
+  const isSameType = (a: ts.Type, b: ts.Type) => {
+    const own = new Set(listChoices(a));
+
+    return own.size === listChoices(b).length && listChoices(b).every((type) => own.has(type));
+  };
+  /** The type of an optional field. The word `optional` already says that it can be `undefined`, and `null` is another value. */
+  const showOptional = (type: ts.Type) => {
+    const node = checker.typeToTypeNode(type, source, undefined);
+
+    if (!node || !ts.isUnionTypeNode(node)) return showType(type);
+
+    const text = showType(type).replace(/ \| undefined$/, "");
+
+    // A function needs its brackets only next to another type.
+    return node.types.length === 2 && /^\(.*\)$/s.test(text) && node.types.some(ts.isParenthesizedTypeNode) ? text.slice(1, -1) : text;
+  };
   const findWrittenType = (field: ts.Symbol, isOptional: boolean) => {
     const [declaration] = field.declarations ?? [];
 
     if (!declaration || !isOwn(declaration) || !ts.isPropertySignature(declaration) || !declaration.type) return undefined;
+    // `Box<number>` has the field `data: T`, and it is a number there.
+    if (!isSameType(checker.getTypeFromTypeNode(declaration.type), checker.getTypeOfSymbolAtLocation(field, source))) return undefined;
 
     return printer.printNode(ts.EmitHint.Unspecified, declaration.type, declaration.getSourceFile()).replaceAll(/[,;] \}/g, " }").replace(/^\s*\|\s*/, "").replace(isOptional ? /\s*\| undefined$/ : /$^/, "").replaceAll(" | undefined", (part, at: number, whole: string) => (/\?: [^;]*$/.test(whole.slice(0, at)) ? "" : part));
   };
@@ -204,7 +223,7 @@ const readExports = (files: Files, root: string, path: string): readonly Entry[]
 
       return {
         ...{ name: field.name, label: field.name, default: known === DIFFERENT ? "differs" : formatCode(known ?? "") },
-        type: `${formatCode(findWrittenType(field, isOptional) ?? showType(isOptional ? checker.getNonNullableType(fieldType) : fieldType))}${isOptional ? ", optional" : ""}`,
+        type: `${formatCode(findWrittenType(field, isOptional) ?? (isOptional ? showOptional(fieldType) : showType(fieldType)))}${isOptional ? ", optional" : ""}`,
       };
     });
 

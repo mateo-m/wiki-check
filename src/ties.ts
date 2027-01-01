@@ -33,6 +33,8 @@ type Finding = { readonly symbols: readonly CodeSymbol[]; readonly problem?: str
 const NOTHING: Finding = { symbols: [] };
 const FREE: Finding = { symbols: [], isFree: true };
 
+const createFinding = (symbols: readonly CodeSymbol[]): Finding => ({ symbols, isFree: symbols.length === 0 });
+
 const group = <T>(items: readonly T[], listKeys: (item: T) => Iterable<string>) => {
   const groups = new Map<string, T[]>();
 
@@ -50,6 +52,8 @@ const group = <T>(items: readonly T[], listKeys: (item: T) => Iterable<string>) 
 
 const removeCount = (name: string) => name.replace(/:\d+(?=\.|$)/g, "");
 const getOwnName = ({ id }: CodeSymbol) => removeCount(id.split("#")[1] ?? "");
+/** The same words as a title and as a name, such as `time limit` for `TIME_LIMIT` and `timeLimit`. */
+const simplify = (text: string) => text.replace(/^is(?=\p{Lu})/u, "").toLowerCase().replace(/^(?:the|an?)\s+/, "").replace(/[^\p{L}\p{N}]/gu, "");
 const getLast = (name: string) => name.split(".").at(-1) ?? name;
 
 const listExternal = ({ external = {} }: Config) => Object.values(external).flat();
@@ -64,6 +68,7 @@ const createLookup = (project: Project, code: readonly CodeFile[], api: Api) => 
   const byName = group(all, (symbol) => (symbol.isCode ? [removeCount(symbol.name), getLast(removeCount(symbol.name)), getOwnName(symbol)] : [symbol.name]).filter((name) => name !== ""));
   const byWord = group(all.filter(({ isCode }) => isCode), ({ words }) => words);
   const byLiteral = group(all, ({ literals }) => literals);
+  const byTitle = group(all.filter((symbol) => symbol.isDeclared && symbol.id.includes("#") && !getOwnName(symbol).includes(".") && !ignored.has(symbol)), (symbol) => [simplify(getOwnName(symbol))]);
   const entries = new Map(api.entries.map((entry) => [entry.name, entry]));
   const indexes = project.config.api?.flatMap((source) => ("exports" in source ? [source.exports] : [])) ?? [];
   const external = listExternal(project.config);
@@ -136,6 +141,19 @@ const createLookup = (project: Project, code: readonly CodeFile[], api: Api) => 
     return pick(every.filter(({ file }) => files.has(file)), tied);
   };
 
+  /** A word such as `target` that is deep inside another part, and a name of Qt such as `Component.onCompleted`, say too little on their own. */
+  const pickNamed = (name: string, tied: ReadonlySet<CodeSymbol>): Finding => {
+    const isPlain = PLAIN_WORD.test(name);
+    const isWeak = (symbol: CodeSymbol) => symbol.isCode && symbol.id.includes("#") && (symbol.isDeclared ? isPlain && getOwnName(symbol).includes(".") : isPlain || /^\p{Lu}/u.test(name));
+    const every = byName.get(name) ?? [];
+    const strong = every.filter((symbol) => !isWeak(symbol));
+
+    return strong.length > 0 ? { symbols: pick(strong, tied) } : createFinding(pickNear(every, tied));
+  };
+
+  /** A section with the title `Channel` also describes `CHANNEL` and `isChannel`, and `The time limit` describes `TIME_LIMIT`. */
+  const listTitled = (title: string): readonly CodeSymbol[] => byTitle.get(simplify(title)) ?? [];
+
   /** The file of a link, or the ignored files in its folder. A folder of the code says too little about what a section describes. */
   const listLinked = (path: string) => (byFile.has(path) ? getFileSymbols(path) : [...ignored].filter(({ file }) => file.startsWith(`${path}/`))).filter(({ id }) => !id.includes("#"));
 
@@ -144,7 +162,10 @@ const createLookup = (project: Project, code: readonly CodeFile[], api: Api) => 
     const own = getFileSymbols(path);
     const found = new Set<CodeSymbol>();
 
-    for (let line = from; line <= to; line++) {
+    // A page can name lines that the file does not have.
+    const last = Math.min(to, Math.max(0, ...own.map(({ lastLine }) => lastLine)));
+
+    for (let line = from; line <= last; line++) {
       const around = own.filter((symbol) => symbol.line <= line && symbol.lastLine >= line);
       const least = Math.min(...around.map((symbol) => symbol.lastLine - symbol.line));
 
@@ -172,13 +193,13 @@ const createLookup = (project: Project, code: readonly CodeFile[], api: Api) => 
 
   const isKnownWord = (word: string) => byWord.has(word) || byLiteral.has(word) || byName.has(word);
 
-  return { all, byName, byWord, byLiteral, entries, aliases, external, usedExternal, getFileSymbols, listMember, listEntry, isExternal, listCommand, isKnownWord, listOnlyIgnored, listLinked, listLines, pick, pickNear, isIgnored, isIgnoredPart, findInTexts };
+  return { all, byName, byWord, byLiteral, entries, aliases, external, usedExternal, getFileSymbols, listMember, listEntry, isExternal, listCommand, isKnownWord, listOnlyIgnored, listTitled, listLinked, listLines, pick, pickNear, pickNamed, isIgnored, isIgnoredPart, findInTexts };
 };
 
 type Lookup = ReturnType<typeof createLookup>;
 
 const findName = (lookup: Lookup, name: string, scope: readonly Entry[], tied: ReadonlySet<CodeSymbol>): Finding => {
-  const { byName, byWord, byLiteral, entries, aliases, isExternal, listMember, listEntry, getFileSymbols, isKnownWord, pick, pickNear, findInTexts } = lookup;
+  const { byName, byWord, byLiteral, entries, aliases, isExternal, listMember, listEntry, getFileSymbols, isKnownWord, pick, pickNear, pickNamed, findInTexts } = lookup;
 
   if (isExternal(name)) return NOTHING;
 
@@ -202,7 +223,7 @@ const findName = (lookup: Lookup, name: string, scope: readonly Entry[], tied: R
 
       return symbols.length > 0 ? { symbols } : { symbols: [], problem: `${owner ? owner.name : head} has no ${member}` };
     }
-    if (byName.has(name)) return { symbols: pick(byName.get(name) ?? [], tied) };
+    if (byName.has(name)) return pickNamed(name, tied);
     if (LANGUAGE_NAMES.has(head) && !byName.has(head)) return NOTHING;
 
     const unknown = [head, ...rest].find((word) => !isKnownWord(word));
@@ -225,14 +246,12 @@ const findName = (lookup: Lookup, name: string, scope: readonly Entry[], tied: R
 
   if (members.length > 0) return { symbols: pick([...new Set(members)], tied) };
   if (LANGUAGE_NAMES.has(name) && !byName.has(name)) return NOTHING;
-  if (byName.has(name)) return { symbols: pick(byName.get(name) ?? [], tied) };
+  if (byName.has(name)) return pickNamed(name, tied);
 
   const places = byLiteral.get(name) ?? byWord.get(name) ?? [];
 
   if (PLAIN_WORD.test(name) && places.length > 0) {
-    const symbols = pickNear(places, tied);
-
-    return { symbols, isFree: symbols.length === 0 };
+    return createFinding(pickNear(places, tied));
   }
   if (byLiteral.has(name)) return { symbols: pick(byLiteral.get(name) ?? [], tied) };
   if (byWord.has(name)) return /^\p{Lu}.*\p{Ll}/u.test(name) ? NOTHING : { symbols: pick(byWord.get(name) ?? [], tied) };
@@ -302,12 +321,9 @@ const findCall = (project: Project, api: Api, lookup: Lookup, line: string, isMe
   return problem ? { symbols: all, problem: `${command.name} ${problem}` } : { symbols: all };
 };
 
-/** A text without a letter, such as `/` or `0`, is in many places by chance too. */
-const findText = ({ byLiteral, pick, pickNear }: Lookup, text: string, tied: ReadonlySet<CodeSymbol>): Finding => {
-  const symbols = (/\p{L}/u.test(text) ? pick : pickNear)(byLiteral.get(text) ?? [], tied);
-
-  return { symbols, isFree: symbols.length === 0 };
-};
+/** A text without a letter, such as `0`, is in many places by chance too, and one sign such as `.` says nothing at all. */
+const findText = ({ byLiteral, pick, pickNear }: Lookup, text: string, tied: ReadonlySet<CodeSymbol>): Finding =>
+  /^[^\p{L}\p{N}]$/u.test(text) ? FREE : createFinding((/\p{L}/u.test(text) ? pick : pickNear)(byLiteral.get(text) ?? [], tied));
 
 const findCode = (project: Project, api: Api, lookup: Lookup, code: string, scope: readonly Entry[], tied: ReadonlySet<CodeSymbol>): Finding => {
   const text = code.trim();
@@ -357,8 +373,12 @@ const findCode = (project: Project, api: Api, lookup: Lookup, code: string, scop
   const symbols: CodeSymbol[] = splitWords(text).filter((word) => project.paths.has(word)).flatMap(lookup.getFileSymbols);
   let isKnown = symbols.length > 0;
 
-  for (const [part] of text.matchAll(/[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*/g)) {
+  for (const { 0: part, index } of text.matchAll(/[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*/g)) {
     const found = findName(lookup, part, scope, tied);
+
+    // The same file name in a folder that the project does not have is another file.
+    if (text[index - 1] === "/" && found.symbols.some(({ id }) => !id.includes("#"))) continue;
+
     const [head = ""] = part.split(".");
 
     if (found.problem && part.includes(".") && (lookup.entries.has(head) || lookup.aliases.has(head))) return found;
@@ -380,6 +400,14 @@ const findNumbers = ({ byLiteral, pick, pickNear }: Lookup, prose: string, tied:
     const find = (value: number) => (byLiteral.get(String(value)) ?? []).filter(({ isCode }) => isCode);
 
     return [...(number >= 100 ? pick(find(number), tied) : number >= 10 ? pickNear(find(number), tied) : []), ...(factor ? pick(find(number * factor), tied) : [])];
+  });
+
+/** Finds the settings with a full version that the text gives, such as 5.101.4. Nobody writes one by chance, so it also counts in a part that `wiki.json` leaves out. */
+const findVersions = ({ byLiteral }: Lookup, text: string): readonly CodeSymbol[] =>
+  [...text.matchAll(/(?<![\w.-])v?(\d+\.\d+\.\d+(?:-[\w.]+)?)(?![\w-]|\.\w)/g)].flatMap(([, version = ""]) => {
+    const found = [...new Set(["", "^", "~", "==", ">=", "v"].flatMap((sign) => byLiteral.get(`${sign}${version}`) ?? []))].filter(({ isCode }) => !isCode);
+
+    return found.length <= MOST_PLACES ? found : [];
   });
 
 /** Finds the parts of the API in an example, and the members of them that it uses. */
@@ -465,7 +493,7 @@ export const tieSections = (project: Project, code: readonly CodeFile[], api: Ap
   const exampleFiles = new Set(project.pages.flatMap((page) => page.sections.flatMap(({ examples }) => examples.flatMap(({ file }) => (file ? [file, posix.basename(file)] : [])))));
   const symbols = new Map(lookup.all.map((symbol) => [symbol.id, symbol]));
   const direct = new Map<string, ReadonlyMap<CodeSymbol, string>>();
-  /** The symbols that a section names. A section that only has a text or a number of a symbol does not describe it. */
+  /** The symbols that a section names. A section that only has a text or a number of a symbol does not describe it, and a value that the code gives to a name of Qt stays a part of its type. */
   const described = new Set<CodeSymbol>();
   const free = new Map<string, readonly string[]>();
   /** The files that a section names as a whole. Their parts can change without a change of what the section says, so this only gives a hint. */
@@ -517,7 +545,7 @@ export const tieSections = (project: Project, code: readonly CodeFile[], api: Ap
     const title = section.path.length > 1 ? readTitle(section.path.at(-1) ?? "") : "";
     const titled = lookup.entries.get(title);
 
-    if (titled) add(lookup.listEntry(titled), "its title");
+    add([...(titled ? lookup.listEntry(titled) : []), ...(section.path.length > 1 ? lookup.listTitled(section.path.at(-1) ?? "") : [])], "its title");
     for (const { language, code: text } of section.examples) {
       if (!isShell(language)) add(findUsed(lookup, text), "an example");
       if (isShell(language) || /^ya?ml$/.test(language)) {
@@ -525,7 +553,7 @@ export const tieSections = (project: Project, code: readonly CodeFile[], api: Ap
           const found = findCall(project, api, lookup, line);
 
           if (found?.problem) problems.push(`${section.key}: \`${line}\` is wrong, ${found.problem}`);
-          if (found?.isFree) unclear.push(line);
+          if (!found || found.isFree) unclear.push(line);
           add(found?.symbols ?? [], `the command \`${line}\``);
         }
       }
@@ -548,7 +576,7 @@ export const tieSections = (project: Project, code: readonly CodeFile[], api: Ap
         if (isOutside && !isCommand && !lookup.entries.has(text)) continue;
 
         const words = new Set(text.split(/[^\w$]+/));
-        const isNamed = (symbol: CodeSymbol) => !symbol.isCode || !symbol.id.includes("#") || words.has(getLast(getOwnName(symbol)));
+        const isNamed = (symbol: CodeSymbol) => !symbol.isCode || !symbol.id.includes("#") || (symbol.isDeclared && words.has(getLast(getOwnName(symbol))));
         const answer = findCode(project, api, lookup, text, scope, tied);
         // The name of an example can also be a name that the code reads, such as `manifest.json`.
         const found = answer.problem && exampleFiles.has(text) ? NOTHING : answer;
@@ -566,7 +594,12 @@ export const tieSections = (project: Project, code: readonly CodeFile[], api: Ap
         add(found.symbols, `\`${text}\``, isNamed);
       }
     }
-    if (!isOutside) add(findNumbers(lookup, `${section.prose} ${section.codes.join(" ")}`, tied), "a number in the text", () => false);
+    if (!isOutside) {
+      const words = `${section.prose} ${section.codes.join(" ")}`;
+
+      add(findNumbers(lookup, words, tied), "a number in the text", () => false);
+      add(findVersions(lookup, words), "a version in the text", () => false);
+    }
 
     if (!isLayout && tied.size === 0 && section.marks === null && section.text.trim() !== "") {
       problems.push(`${section.key} names no code, so nothing tells when it is out of date. Add <!-- code: a file or a name -->, or <!-- code: none -->.`);
@@ -591,6 +624,8 @@ export const tieSections = (project: Project, code: readonly CodeFile[], api: Ap
   const { isIgnored, isIgnoredPart } = lookup;
   const findReferences = createReferences(code.filter(({ path }) => !isIgnored(path)));
   const covered = new Set([...direct.values()].flatMap((tied) => [...tied.keys()]));
+  /** The symbols that need no other section. */
+  const placed = new Set(described);
   const all = new Map<string, ReadonlyMap<CodeSymbol, string>>();
 
   /** A section is also about the code behind it that no section describes. A change there can change what the section says. */
@@ -603,6 +638,7 @@ export const tieSections = (project: Project, code: readonly CodeFile[], api: Ap
         if (found.has(other) || described.has(other)) continue;
         found.set(other, `used by ${symbol.name}`);
         covered.add(other);
+        placed.add(other);
         queue.push(other);
       }
     }
@@ -617,7 +653,7 @@ export const tieSections = (project: Project, code: readonly CodeFile[], api: Ap
 
   for (const [file, own] of group(homes, (home) => [home.file])) {
     const names = new Set(own.map(({ name }) => name.split(".")[0]));
-    const rest = code.find(({ path }) => path === file)?.symbols.filter((symbol) => symbol.isCode && !covered.has(symbol)) ?? [];
+    const rest = code.find(({ path }) => path === file)?.symbols.filter((symbol) => symbol.isCode && !placed.has(symbol)) ?? [];
     const [name = ""] = names;
 
     if (names.size > 1 || rest.length === 0) continue;

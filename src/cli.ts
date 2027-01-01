@@ -163,7 +163,8 @@ const accept = async (loaded: Loaded, names: readonly string[]) => {
   if (/^[\da-f]{40}$/.test(lock.wiki) && !hasCommonStart(project.wikiFolder, lock.wiki)) throw new Error(`${LOCK_FILE} belongs to the commit ${lock.wiki}, and the history of the wiki in ${project.wikiFolder} does not have it. Fetch it, or clone the right wiki.`);
 
   const pending = listPending(loaded);
-  const isFirst = lock.sections.size === 0;
+  // A lock without sections can also be one that someone emptied.
+  const isFirst = lock.files.size === 0 && lock.sections.size === 0;
 
   if (names.length === 0 && !isFirst && pending.length > 0) throw new Error(`Name what you read: ${pending.map(({ key }) => key).join(", ")}`);
 
@@ -202,6 +203,7 @@ const evaluate = async (loaded: Loaded) => {
   const sorted = [...counts].sort((a, b) => a - b);
   const alone = counts.filter((number) => number === 0).length;
   const all = [code, settings, whole, pages, examples];
+  const untried = all.flatMap((result: Result) => result.untried ?? []);
   const list = (result: Result, title: string, what: string, more = "") => (result.made > 0 ? [`${title}: ${result.made - result.unnoticed.length} of ${result.made} ${what} noticed.${more}`] : []);
   const reach = ` A change sends you to ${sorted[Math.floor(sorted.length / 2)]} of ${loaded.ties.sections.size} sections in the middle case, and to ${sorted.at(-1)} at most.${alone > 0 ? ` ${count(alone, "change")} named only the file.` : ""}`;
 
@@ -213,6 +215,7 @@ const evaluate = async (loaded: Loaded) => {
       ...list(pages, "Pages", "mistakes in tables, signatures, names, links and commands"),
       ...list(examples, "Examples", "unknown names"),
       ...(ignored > 0 ? [`${count(ignored, "other change")} in parts that wiki.json leaves out.`] : []),
+      ...(untried.length > 0 ? [`${count(untried.length, "place")} where the eval cannot make a mistake: ${untried.join(", ")}`] : []),
       ...(broken > 0 ? [`${count(broken, "other change")} left no valid file.`] : []),
     ].join("\n"),
   );

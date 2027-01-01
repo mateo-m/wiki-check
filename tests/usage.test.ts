@@ -21,6 +21,8 @@ describe("a call in an example", () => {
     "clock user add Ann --role reader --force",
     "clock user list",
     "clock make <folder> [--quiet]",
+    "clock make app --zone -5",
+    "clock make app --zone -",
   ])("%s", (line) => {
     expect(findProblem(line)).toBeNull();
   });
@@ -31,6 +33,9 @@ describe("a call in an example", () => {
     ['clock make app "--typo"', "has no option --typo"],
     ["clock make app --zo'ne' UTC --ty\"po\"", "has no option --typo"],
     ["clock make app --zone", "needs a value after --zone"],
+    ["clock make app --zone -x", "needs a value after --zone"],
+    ['clock make app --zone=""', "needs a value after --zone"],
+    ['clock make ""', "needs <folder>"],
     ["clock make app more", "does not know more"],
     ["clock user reset Bob", "does not know reset"],
     ["clock user add Bob", "needs --role"],

@@ -110,3 +110,44 @@ test("an alias has the type and the default of its target", () => {
   run("write");
   expect(readText(".wiki/Types.md")).toContain("| `depth` | `int` | `6` |");
 });
+
+describe("a name that the code only uses", () => {
+  test.each<[string, string, readonly string[]]>([
+    ["an everyday word of Qt is about the section that names its type", "width: 30", ["Types#hand"]],
+    ["a handler of Qt too", "Component.onCompleted: start(30, 40)", ["Types#hand"]],
+    ["a word that only this place has is about each section with it", "maximumLineCount: 30", ["Types#hand", "Types#time"]],
+  ])("%s", (_name, line, keys) => {
+    change("qml/Hand.qml", "signal stopped()", `signal stopped()\n    ${line}`);
+    change(".wiki/Types.md", "Reads the time. |", `Reads the time. |\n\nYour page needs its own \`${line.split(":")[0]}\`.`);
+    acceptAll();
+    change("qml/Hand.qml", "30", "31");
+    expect(listKeys()).toEqual([...keys]);
+  });
+
+  test("a path that the project does not have is not about a file with the same name", () => {
+    change(".wiki/Types.md", "Reads the time. |", "Reads the time. |\n\nYour module has `build/imports/Dial/qmldir`.");
+    acceptAll();
+    change("qml/qmldir", "1.0", "1.1");
+    expect(listKeys()).toEqual(["Home"]);
+  });
+});
+
+describe("a rule that the page says with other words than the code", () => {
+  test("the title of a section is a name of the code", () => {
+    write("src/channel.ts", "const SHORT = 1;\nconst CHANNEL = /^[a-z]+$/;\nexport const isChannel = (text: string) => CHANNEL.test(text);\n");
+    change(".wiki/Home.md", "## Licence", "## The channel\n\n<!-- also code: src/channel.ts#SHORT -->\n\nIt has only small letters.\n\n## Licence");
+    expect(listProblems(read())).toEqual([]);
+    acceptAll();
+    change("src/channel.ts" as FileName, "[a-z]", "[a-z0-9]");
+    expect(listKeys()).toEqual(["Home#the-channel"]);
+  });
+
+  test("a full version in a text is the one of the setting, also in a part that wiki.json leaves out", () => {
+    change("package.json", '"exports"', '"devDependencies":{"@clock/core":"5.101.2"},"exports"');
+    change("wiki.json", '"tests"', '"tests","package.json#devDependencies"');
+    change(".wiki/Types.md", "## Time", "## Time\n\nIt has the core of version 5.101.2.");
+    acceptAll();
+    change("package.json", "5.101.2", "5.102.0");
+    expect(listKeys()).toEqual(["Types#time"]);
+  });
+});

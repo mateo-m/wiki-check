@@ -40,8 +40,9 @@ export type Page = {
   readonly parts: readonly string[];
 };
 
-const MARK = /^\s*<!--\s*(api|code|also code):\s*([^]*?)\s*-->/;
-const UNKNOWN_MARK = /<!--\s*(?:apis?|(?:also\s+)?codes?)\b(?!:\s*\S)/i;
+const MARK = /^\s*<!--\s*(api|code|also code):\s*((?!-->)\S(?:(?!-->)[^])*?)\s*-->\s*$/;
+// Each comment that someone could mean as a marker, also with a mistake in it.
+const MARK_LIKE = /<!--\s*(?:apis?|(?:also\s+)?codes?)\b/i;
 
 const decode = (text: string) =>
   text.replace(/&(amp|lt|gt|quot|#39);/g, (_, name: string) => ({ amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" })[name] ?? "");
@@ -55,8 +56,11 @@ const createAnchor = (title: string) =>
 
 const readPlain = (tokens: readonly Token[]): string => tokens.map((token) => ("tokens" in token && token.tokens ? readPlain(token.tokens) : token.type === "image" ? "" : decode("text" in token ? String(token.text) : ""))).join("");
 
-/** A browser shows nothing of a comment. */
-const removeComments = (html: string) => html.replace(/<!--[^]*?(?:-->|$)/g, "");
+/** The attributes of each tag. A browser shows nothing of a comment. */
+const listAttributes = (html: string) =>
+  [...html.replace(/<!--[^]*?(?:-->|$)/g, "").matchAll(/<([a-z][\w:-]*)((?:"[^"]*"|'[^']*'|[^"'>])*)/gi)].flatMap(([, tag = "", inner = ""]) =>
+    [...inner.matchAll(/([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g)].map(([, name = "", double, single, bare]) => ({ tag: tag.toLowerCase(), name: name.toLowerCase(), value: decode(double ?? single ?? bare ?? "") })),
+  );
 
 const readTokens = (tokens: Token[]) => {
   const codes: string[] = [];
@@ -71,7 +75,13 @@ const readTokens = (tokens: Token[]) => {
     if (token.type === "codespan") codes.push(decode((token as Tokens.Codespan).text));
     else if (token.type === "link" || token.type === "image") links.push((token as Tokens.Link).href);
     else if (token.type === "code") examples.push({ code: `${(token as Tokens.Code).text}\n`, language: (token as Tokens.Code).lang?.trim().split(/\s+/)[0]?.toLowerCase() ?? "", above });
-    else if (token.type === "html") for (const [, double = "", single = "", bare = ""] of removeComments(token.raw).matchAll(/\b(?:href|src|srcset)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"'>]+))/gi)) links.push(decode(double || single || bare));
+    else if (token.type === "html") {
+      for (const { name: attribute, value } of listAttributes(token.raw)) {
+        if (/^(?:href|src)$/.test(attribute) && value !== "") links.push(value);
+        // Each picture of the list can have its size behind it.
+        if (attribute === "srcset") links.push(...value.split(",").map((item) => item.trim().split(/\s/)[0] ?? "").filter((link) => link !== ""));
+      }
+    }
     else if (token.type === "text" && !("tokens" in token && token.tokens)) {
       const { text } = token as Tokens.Text;
 
@@ -100,7 +110,7 @@ export const readPage = (name: string, source: string, file = ""): Page => {
   if (parts.join("") !== text) throw new Error(`${name} cannot be split into parts. Check the page for unusual characters.`);
 
   walkTokens(tokens, (token) => {
-    if (token.type === "html") for (const [, , anchor = ""] of removeComments(token.raw).matchAll(/\b(?:name|id)\s*=\s*(["'])([^"']+)\1/gi)) anchors.add(anchor);
+    if (token.type === "html") for (const { tag, name: attribute, value } of listAttributes(token.raw)) if (attribute === "id" || (attribute === "name" && tag === "a")) anchors.add(value);
   });
   for (const [index, token] of tokens.entries()) {
     const last = groups.at(-1) as (typeof groups)[number];
@@ -128,11 +138,15 @@ export const readPage = (name: string, source: string, file = ""): Page => {
       const examples: Example[] = [];
       let isMarked = false;
 
+      walkTokens(own, (token) => {
+        if (token.type !== "html" || !MARK_LIKE.test(token.raw) || (own.includes(token) && MARK.test(token.raw))) return;
+
+        throw new Error(`${key}: ${token.raw.trim()} is not a marker. Write it as <!-- code: name -->, on a line of its own, and not in a list, a quote or a sentence.`);
+      });
       for (const [index, token] of own.entries()) {
         if (token.type === "html") {
           const [, kind, value = ""] = MARK.exec(token.raw) ?? [];
 
-          if (!kind && UNKNOWN_MARK.test(token.raw)) throw new Error(`${key}: ${token.raw.trim()} has no name`);
           if (kind === "also code") extras.push(...value.split(",").map((item) => item.trim()));
           if (kind === "code") {
             isMarked = true;
@@ -148,6 +162,9 @@ export const readPage = (name: string, source: string, file = ""): Page => {
           }
         }
       }
+
+      if ([...marks, ...extras].includes("none") && marks.length + extras.length > 1) throw new Error(`${key}: the marker with none needs to be the only one, and without other names`);
+      if (extras.includes("none")) throw new Error(`${key}: write <!-- code: none -->, because nothing can come on top of none`);
 
       const isGenerated = (token: Token) => token.type === "code" && blocks.some((block) => block.token === token);
 

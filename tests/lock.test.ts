@@ -38,6 +38,18 @@ describe("write", () => {
     expect(readText(".wiki/Types.md")).toBe(text);
   });
 
+  test("keeps a column title with a sign of the table", () => {
+    change(".wiki/Types.md", "| Name | Meaning |", "| Name | Meaning \\| Use |");
+    change("qml/time.js", "read(now)", "read(time)");
+    run("write");
+
+    const text = readText(".wiki/Types.md");
+
+    expect(text).toContain("| Name | Meaning \\| Use |");
+    run("write");
+    expect(readText(".wiki/Types.md")).toBe(text);
+  });
+
   test("keeps an example that follows the marker", () => {
     change(".wiki/Library.md", "```ts generated\ncreateClock(clock: Clock): string\n```\n\n", "");
     change(".wiki/Library.md", 'import { createClock } from "clock";\n\n', "");
@@ -134,6 +146,24 @@ describe("the lock", () => {
     expect(listKeys()).toEqual([]);
     write("notes.txt", after);
     expect(listKeys()).toEqual(["Home"]);
+  });
+
+  test("knows the line ends of a file that Git leaves as it is", () => {
+    write(".gitattributes", "answer.dat -text\n");
+    write("answer.dat", "HTTP/1.0 200 OK\n\n");
+    write("notes.txt", "one\n");
+    change(".wiki/Home.md", "package.json, ", "package.json, .gitattributes, answer.dat, notes.txt, ");
+    acceptAll();
+    write("notes.txt", "one\r\n");
+    expect(listKeys()).toEqual([]);
+    write("answer.dat", "HTTP/1.0 200 OK\r\n\r\n");
+    expect(listKeys()).toEqual(["Home"]);
+  });
+
+  test("does not start again when someone takes out all its sections", () => {
+    change("qml/time.js", "40", "41");
+    write(LOCK_FILE, JSON.stringify({ ...JSON.parse(readText(LOCK_FILE)), sections: {} }));
+    expect(run("accept")).toMatchObject({ exitCode: 1, output: expect.stringContaining("Name what you read") });
   });
 
   test("knows a file of the project that has the name of a temporary one", () => {

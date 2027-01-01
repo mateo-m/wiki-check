@@ -19,23 +19,21 @@ const BUILT_IN: ReadonlyMap<string, Readonly<Record<string, readonly string[]>>>
   Object.entries({ MouseArea: MOUSE, MultiPointTouchArea: TOUCH, PinchArea: PINCH, DropArea: DROP, Text: LINK, TextEdit: LINK, Label: LINK, TextArea: LINK, Repeater: ITEMS, Instantiator: ITEMS, Window: WINDOW, ApplicationWindow: WINDOW, WorkerScript: WORKER }),
 );
 /** Qt reads the inside of these itself, so nobody can add a property there. */
-const CLOSED_TYPES = new Set(["Component", "Connections", "ListElement", "PropertyChanges", "AnchorChanges", "ParentChange"]);
+export const CLOSED_TYPES = new Set(["Component", "Connections", "ListElement", "PropertyChanges", "AnchorChanges", "ParentChange"]);
 
 const hasMistake = (source: ts.SourceFile) => ((source as unknown as { readonly parseDiagnostics?: readonly unknown[] }).parseDiagnostics?.length ?? 0) > 0;
 const parse = (code: string) => ts.createSourceFile("example.ts", code, ts.ScriptTarget.ESNext, true);
 
-/** Finds what each name in one piece of code stands for, without the types of any library. */
-const createChecker = (source: ts.SourceFile) =>
-  ts
-    .createProgram([source.fileName], { noLib: true, noResolve: true, types: [], target: ts.ScriptTarget.ESNext }, {
-      ...{ getSourceFile: (path) => (path === source.fileName ? source : undefined), fileExists: (path) => path === source.fileName, readFile: () => undefined },
-      ...{ getDefaultLibFileName: () => "", getCurrentDirectory: () => "", getCanonicalFileName: (path) => path, useCaseSensitiveFileNames: () => true },
-      ...{ getNewLine: () => "\n", writeFile: () => undefined },
-    })
-    .getTypeChecker();
+/** Knows what each name in one piece of code stands for, without the types of any library. */
+const createProgram = (source: ts.SourceFile) =>
+  ts.createProgram([source.fileName], { noLib: true, noResolve: true, types: [], target: ts.ScriptTarget.ESNext }, {
+    ...{ getSourceFile: (path) => (path === source.fileName ? source : undefined), fileExists: (path) => path === source.fileName, readFile: () => undefined },
+    ...{ getDefaultLibFileName: () => "", getCurrentDirectory: () => "", getCanonicalFileName: (path) => path, useCaseSensitiveFileNames: () => true },
+    ...{ getNewLine: () => "\n", writeFile: () => undefined },
+  });
 
 const listFree = (source: ts.SourceFile): Free => {
-  const checker = createChecker(source);
+  const checker = createProgram(source).getTypeChecker();
   const names = new Set<string>();
   const members = new Set<string>();
 
@@ -74,7 +72,7 @@ const readParameter = (parameter: string) => /([\w$]+)\s*(?::.*)?$/.exec(paramet
 /** What a handler can belong to in one example. */
 type Scope = { readonly ids: ReadonlyMap<string, QmlObject>; readonly entries: Api["entries"]; /** The parameters of all signals with the same name. */ readonly signals: ReadonlyMap<string, readonly string[]> };
 
-const getTypeName = (type: string) => type.split(".").at(-1) ?? type;
+export const getTypeName = (type: string) => type.split(".").at(-1) ?? type;
 
 /** The parameters of a signal of an object. For a type that only Qt knows, these are the names that any type could give. */
 const listParameters = (object: QmlObject, signal: string, scope: Scope, parent?: QmlObject): readonly string[] => {
@@ -126,12 +124,18 @@ const isFunction = ({ statements: [first] }: ts.SourceFile) => {
   return ts.isFunctionExpression(inside) || ts.isArrowFunction(inside);
 };
 
+/** A value is an expression or, in a handler, a list of statements. */
+const parseValue = (value: string) => {
+  const expression = parse(`(${value})`);
+
+  return hasMistake(expression) ? parse(value) : expression;
+};
+
 const readMember = (object: QmlObject, { kind, name, value, tokens }: QmlMember, text: string, scope: Scope, parent?: QmlObject): Free => {
   if (kind === "method") return listFree(parse(text.slice(tokens[0]?.start, tokens.at(-1)?.end)));
   if (!value || (kind !== "binding" && kind !== "property")) return NOTHING;
 
-  const expression = parse(`(${value})`);
-  const source = hasMistake(expression) ? parse(value) : expression;
+  const source = parseValue(value);
   const free = listFree(source);
   const given = isFunction(source) ? [] : listGiven(object, name, scope, parent);
   const isKnown = (item: string) => !given.includes(item.split(".")[0] ?? "");
@@ -209,4 +213,39 @@ export const addScriptCheck = (code: string, place: string, external: readonly s
   const check = `function wikiCheck() { ${probes} }`;
 
   return `${code.trimEnd()}\n${kind === "module" ? "export " : ""}${check}${kind === "worker" ? " wikiCheck(); WorkerScript.sendMessage({ wikiCheck: true });" : ""}\n`;
+};
+
+const listObjects = (object: QmlObject): readonly QmlObject[] => [object, ...object.members.flatMap(({ child }) => (child ? listObjects(child) : []))];
+
+/** "Duplicate identifier" and "Cannot redeclare block-scoped variable". */
+const TWICE = new Set([2300, 2451]);
+
+const isScriptRight = (source: ts.SourceFile) => !hasMistake(source) && !createProgram(source).getSemanticDiagnostics(source).some(({ code }) => TWICE.has(code));
+
+/** What decides whether Qt opens a file: the code in it, and the names that an alias or a handler such as `onCountChanged` needs. */
+const readNeeds = (text: string) => {
+  const { root } = parseQml(text);
+  const objects = root ? listObjects(root) : [];
+  const members = objects.flatMap((object) => object.members);
+  const scripts = members.flatMap(({ kind, value, tokens }) =>
+    kind === "method" ? [parse(text.slice(tokens[0]?.start, tokens.at(-1)?.end))] : value && (kind === "binding" || kind === "property") ? [parseValue(value)] : [],
+  );
+  const names = [...objects.flatMap(({ id }) => id ?? []), ...members.flatMap(({ kind, name }) => (kind === "property" || kind === "signal" ? [name] : []))];
+  const isNeeded = (name: string) => {
+    const handler = `on${name.charAt(0).toUpperCase()}${name.slice(1)}`;
+
+    return members.some((member) => member.name === handler || member.name === `${handler}Changed` || (member.type === "alias" && member.value?.split(".").includes(name)));
+  };
+
+  return { scripts, names, isNeeded };
+};
+
+/** Tells whether Qt still opens a file after a change of its code. It looks only for what a change of one word or one line can break. */
+export const canStillOpen = (before: string, after: string): boolean => {
+  const old = readNeeds(before);
+  const now = readNeeds(after);
+  // An alias often has the name of what it stands for, so a name can be there twice.
+  const isGone = (name: string) => now.names.filter((other) => other === name).length < old.names.filter((other) => other === name).length;
+
+  return (now.scripts.every(isScriptRight) || !old.scripts.every(isScriptRight)) && !old.names.some((name) => isGone(name) && now.isNeeded(name));
 };

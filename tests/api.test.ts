@@ -110,3 +110,18 @@ test("a table that a person wrote stays behind the marker of a function", () => 
   expect(text).toBe(`<!-- api: pack -->\n\`\`\`ts generated\npack(): number\n\`\`\`\n\n${table}\nMore.\n`);
   expect(writePage("export const pack = () => 1;", text).problems).toEqual([]);
 });
+
+test("a table has the type that a field really gets", () => {
+  const { Result } = showAll({ "index.ts": "export interface Box<T> { data: T; list: readonly T[] }\nexport type Result = Box<number>;\n" });
+
+  expect(Result).toContain("data `number`");
+  expect(Result).toContain("list `readonly number[]`");
+});
+
+test("a field that can be null keeps it, and an optional one does not say undefined twice", () => {
+  const { Clock } = showAll({ "index.ts": "export class Clock { value?: number | null; zone?: string | undefined; run?: (now?: number | undefined) => void }" });
+
+  expect(Clock).toContain("value `number | null`, optional");
+  expect(Clock).toContain("zone `string`, optional");
+  expect(Clock).toContain("run `(now?: number) => void`, optional");
+});

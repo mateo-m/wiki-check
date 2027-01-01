@@ -4,10 +4,12 @@ import ast
 import bisect
 import io
 import json
+import re
 import sys
 import tokenize
 
 FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+ENCODING = re.compile(r"#.*?coding[:=]")
 
 
 class Places:
@@ -36,9 +38,24 @@ class Places:
         return [self.count(self.from_bytes(line, column)), self.count(self.from_bytes(node.end_lineno, node.end_col_offset))]
 
 
+def create_instruction_check():
+    """Tells which comments change the program: the first line for the shell, the encoding, and the packages between `# /// script` and `# ///`."""
+    is_open = False
+
+    def check(line, comment):
+        nonlocal is_open
+        if comment.startswith("# ///"):
+            is_open = not is_open and comment != "# ///"
+            return True
+        return is_open or (line == 1 and comment.startswith("#!")) or (line <= 2 and ENCODING.match(comment) is not None)
+
+    return check
+
+
 def list_layout(text, places):
     """Lists the comments, the empty lines and the space between two words, and what stands there instead. Only the space at the start of a line means something."""
     found, end, is_start, depth = [], 0, True, 0
+    is_instruction = create_instruction_check()
     for token in tokenize.generate_tokens(io.StringIO(text).readline):
         name = tokenize.tok_name[token.type]
         line, column = token.start
@@ -46,6 +63,8 @@ def list_layout(text, places):
         # Older versions of Python read a text such as f"{a}" as one piece.
         if name.endswith("STRING_END"):
             depth -= 1
+        if name == "COMMENT" and is_instruction(line, token.string):
+            continue
         if depth == 0:
             if name == "COMMENT" and text[start : start + column].strip():
                 found.append([end, start + column + len(token.string), ""])

@@ -44,7 +44,7 @@ export type CodeFile = {
   readonly problem?: string;
 };
 
-export type SourceFile = { readonly path: string; readonly text: string };
+export type SourceFile = { readonly path: string; readonly text: string; /** The text with the line ends of the file, where they count. */ readonly exact?: string };
 
 /** The files that the check leaves out in each project. Other files of Git that say nothing for a page belong in `ignore`. */
 export const LEFT_OUT = ["wiki.lock.json", "**/bun.lock", "**/uv.lock", "**/package-lock.json", "**/.gitignore", "**/.gitattributes", "**/.editorconfig", "**/*.md", "**/*.markdown"];
@@ -145,11 +145,20 @@ const listDirectives = (text: string) => {
   return found;
 };
 
+/** A comment that changes the program, such as `@jsx h` or `#!/usr/bin/env node`. TypeScript reads them only in front of the code. */
+const listInstructions = (text: string, start: number): readonly Piece[] => {
+  const shebang = start === 0 ? (ts.getShebang(text)?.length ?? 0) : 0;
+  const comments = (ts.getLeadingCommentRanges(text, Math.max(start, shebang)) ?? []).filter(({ pos, end }) => /@(?:jsx|ts-)|^\/\/\/\s*</.test(text.slice(pos, end)));
+
+  return [...(shebang > 0 ? [{ start: 0, end: shebang, before: "" }] : []), ...comments.map(({ pos, end }) => ({ start: pos, end, before: "\n" }))];
+};
+
 const parseScript = (path: string, text: string) => {
   const directives = listDirectives(text);
   const last = directives.at(-1)?.end ?? 0;
 
-  return { directives, source: ts.createSourceFile(path, `${" ".repeat(last)}${text.slice(last)}`, ts.ScriptTarget.ESNext, true, /\.[jt]sx$/.test(path) ? ts.ScriptKind.TSX : ts.ScriptKind.TS) };
+  // Only the directives are a part of the file. An instruction counts as what is between the parts.
+  return { directives, pieces: [...directives, ...listInstructions(text, last)], source: ts.createSourceFile(path, `${" ".repeat(last)}${text.slice(last)}`, ts.ScriptTarget.ESNext, true, /\.[jt]sx$/.test(path) ? ts.ScriptKind.TSX : ts.ScriptKind.TS) };
 };
 
 const hasMistake = (source: ts.SourceFile) => (source as unknown as { readonly parseDiagnostics: readonly unknown[] }).parseDiagnostics.length > 0;
@@ -184,7 +193,7 @@ const isDefaultExport = (node: ts.Node) => ts.canHaveModifiers(node) && (ts.getM
 
 const readScript = (file: SourceFile): CodeFile => {
   const { path, text } = file;
-  const { source, directives } = parseScript(path, text);
+  const { source, directives, pieces } = parseScript(path, text);
 
   if (hasMistake(source)) return readWhole(file, true);
 
@@ -245,10 +254,10 @@ const readScript = (file: SourceFile): CodeFile => {
     return { ...draft, words, literals, origin: [draft.origin ?? "", ...used.map(({ from: place }) => place)].join("\0") };
   });
 
-  const layout = keepSame(text, listLayout(text, listPieces(source, directives)), (other) => {
+  const layout = keepSame(text, listLayout(text, listPieces(source, pieces)), (other) => {
     const again = parseScript(path, other);
 
-    return [...again.directives.map(({ start, end }) => other.slice(start, end)), ...listTree(again.source)];
+    return [...again.pieces.map(({ start, end }) => other.slice(start, end)), ...listTree(again.source)];
   });
 
   return { path, uses: listUses(tokens), passes, ...splitFile(file, drafts, layout) };
@@ -288,9 +297,9 @@ const getLeafStart = (node: ts.Node, source: ts.SourceFile) => (node.kind === ts
 const getLeafText = (node: ts.Node, source: ts.SourceFile) => source.text.slice(getLeafStart(node, source), node.end);
 
 /** Lists the pieces of a script. The end of a statement is a new line, because the code does not always have a sign there. */
-const listPieces = (source: ts.SourceFile, directives: readonly Piece[] = []): readonly Piece[] => {
-  const pieces = [...directives];
-  const ends = new Set(directives.map(({ end }) => end));
+const listPieces = (source: ts.SourceFile, first: readonly Piece[] = []): readonly Piece[] => {
+  const pieces = [...first];
+  const ends = new Set(first.map(({ end }) => end));
 
   const visit = (node: ts.Node) => {
     if (isComment(node)) return;
@@ -354,11 +363,11 @@ const readQml = (file: SourceFile): CodeFile => {
   };
 };
 
-const readWhole = ({ path, text }: SourceFile, isCode: boolean, problem?: string): CodeFile => {
-  if (text.trim() === "") return { path, symbols: [], rest: createHashOf(text), uses: NO_WORDS };
+const readWhole = ({ path, text, exact = text }: SourceFile, isCode: boolean, problem?: string): CodeFile => {
+  if (text.trim() === "") return { path, symbols: [], rest: createHashOf(exact), uses: NO_WORDS };
 
   const symbol: CodeSymbol = {
-    ...{ id: path, file: path, name: basename(path), line: 1, lastLine: countLine(text, text.length), hash: createHashOf(text), isCode, isDeclared: false },
+    ...{ id: path, file: path, name: basename(path), line: 1, lastLine: countLine(text, text.length), hash: createHashOf(exact), isCode, isDeclared: false },
     words: new Set([...text.matchAll(WORD)].map(([word]) => word)),
     literals: new Set([...text.matchAll(/"([^"\n]*)"|'([^'\n]*)'/g)].map(([, a, b]) => a ?? b ?? "")),
   };
@@ -598,8 +607,8 @@ const readFile = (file: SourceFile): CodeFile => {
 };
 
 export const readCode = (sources: readonly SourceFile[]): readonly CodeFile[] => {
-  // Git can give the same file other line ends on another computer.
-  const files = sources.map(({ path, text }) => ({ path, text: text.replaceAll("\r\n", "\n") }));
+  // All readers of the languages take both line ends as the same.
+  const files = sources.map(({ path, text }): SourceFile => ({ path, text: text.replaceAll("\r\n", "\n"), exact: text }));
   const python = readPython(files.filter(({ path }) => path.endsWith(".py")));
   let next = 0;
 

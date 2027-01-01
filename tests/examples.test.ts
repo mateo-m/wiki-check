@@ -85,3 +85,19 @@ test("a computer without Qt gets the names of the settings", () => {
   expect(exitCode).toBe(1);
   expect(output).toContain("Set QT5_BIN to the folder of its qmltestrunner, or QT5_PYTHON");
 });
+
+test("the reason of Qt is in the message, and the temporary folder is not", async () => {
+  change(".wiki/Types.md", "function round(now)", "function round(now: int)");
+
+  const { problems } = await checkExamplesOf(read());
+
+  expect(problems).toEqual([expect.stringMatching(/^Types#time, example 2: math\.js, line 3: Type annotations are not permitted/)]);
+});
+
+test("an example without a value that its type needs is a mistake of this example", async () => {
+  change(".wiki/Types.md", "## Time", '```qml\nimport "clock"\n\nHand {}\n```\n\n## Time');
+  change("wiki.json", '"ignore"', '"examples":{"folders":{"clock":"qml"}},"ignore"');
+  change("qml/Hand.qml", "property string label", "required property string label");
+
+  expect((await checkExamplesOf(read())).problems).toEqual(["Types#hand, example 1: Required property label was not initialized"]);
+});

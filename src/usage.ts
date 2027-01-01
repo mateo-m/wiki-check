@@ -76,15 +76,16 @@ const compareForm = ({ options, words }: Form, args: readonly string[]): { reado
     if (!option.hasValue && value !== undefined) mistakes.push(`takes no value for ${name}`);
     else if (option.hasValue && value === undefined) {
       index++;
-      if (index >= args.length || /^--[A-Za-z]/.test(args[index] ?? "")) mistakes.push(`needs a value after ${name}`);
-    }
+      // The readers of Node.js and Python take `-h` as the next option, and `-5` or `-` as a value.
+      if (!args[index] || /^-[^\d.]/.test(args[index] ?? "")) mistakes.push(`needs a value after ${name}`);
+    } else if (option.hasValue && value === "") mistakes.push(`needs a value after ${name}`);
   }
 
   const isWord = ({ text, isFree }: Word, index: number) => !isFree && text.split("|").includes(given[index] ?? "");
   const last = words.findIndex((word, index) => !isWord(word, index));
   const wrong = words.findIndex((word, index) => !word.isFree && given[index] !== undefined && !isWord(word, index));
   const absent = options.find(({ name, isRequired }) => isRequired && !names.has(name));
-  const missing = words.find((word, index) => !word.isOptional && given[index] === undefined);
+  const missing = words.find((word, index) => !word.isOptional && !given[index]);
   const hasMore = given.length > words.length && !words.at(-1)?.isRepeated;
 
   return {
@@ -131,6 +132,12 @@ export const splitCommands = (code: string): readonly string[] => {
 
 type Call = { readonly name: string; readonly args: readonly string[]; /** `bun run NAME` starts a script of the project. */ readonly isScript: boolean };
 
+/** The own commands of the package managers. Any other word, such as `dev` in `bun dev`, is a script of the project. */
+const OWN_COMMANDS = new Set(
+  "add adduser audit bin build cache ci config create dedupe deploy dlx doctor env exec explain feedback fetch fund help i import info init install install-test licenses link list ln login logout ls node outdated owner pack patch patch-commit pm prune publish rb rebuild remove repl rm root run search self-update server set setup store uninstall unlink up update upgrade upgrade-interactive version view why workspace workspaces x".split(" "),
+);
+const MANAGERS = /^(?:bun|pnpm|yarn)$/;
+
 const RUNNERS = /^(?:bunx|npx|pnpx|uvx|bun x|pnpm dlx|yarn dlx|npm exec|pipx run|uv run|uv tool run)(?= |$)/;
 /** The options of the runners that take the next word. */
 const RUNNER_VALUES = /^(?:-p|--package|--from|--with|--python|--index-url|-c|--call)$/;
@@ -167,6 +174,10 @@ export const readCall = (line: string): Call => {
 
     return { name: words[place] ?? "", args: place < 0 ? [] : words.slice(words[place + 1] === "--" ? place + 2 : place + 1), isScript: true };
   }
+  // The tests of Bun have no script, and npm runs only these without `run`.
+  if (MANAGERS.test(first) ? /^[\w:-]+$/.test(second) && !second.startsWith("-") && !OWN_COMMANDS.has(second) && !(first === "bun" && second === "test") : first === "npm" && /^(?:test|start|stop|restart)$/.test(second)) {
+    return { name: second, args: words.slice(words[2] === "--" ? 3 : 2), isScript: true };
+  }
   if (/^(?:python[\d.]*|py)$/.test(first) && second === "-m") return { name: third.replaceAll("_", "-"), args: words.slice(3), isScript: false };
 
   const [runner] = RUNNERS.exec(words.join(" ")) ?? [];
@@ -190,7 +201,7 @@ export const findCallProblem = (command: Command, args: readonly string[], isMen
   if (/^(?:--help|-h|--version)$/.test(args.at(-1) ?? "") && isAlone(command.usage, args.at(-1) ?? "") && !args.slice(0, -1).some(startsOption)) return null;
 
   // Brackets show an optional part, as in the usage text itself.
-  const plain = args.map((arg) => arg.replace(/^\[|\]$/g, "")).filter((arg) => arg !== "..." && arg !== "");
+  const plain = args.filter((arg) => !/^(?:\[|\]|\[?\.\.\.\]?)$/.test(arg)).map((arg) => arg.replace(/^\[|\]$/g, ""));
   const found = readForms(command).map((form) => compareForm(form, plain));
 
   if (found.some(({ problem }) => problem === null)) return null;

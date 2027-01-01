@@ -58,6 +58,13 @@ describe("the hash of a file", () => {
     ["the name of a file in .import", "a.js", '.import "a b.js" as A\n', '.import "ab.js" as A\n'],
     ["a last comma that makes a tuple in Python", "a.py", "a = (1,)\n", "a = (1)\n"],
     ["a module that only loads", "a.ts", "", 'import {} from "./b.js";'],
+    ["a comment that the compiler of JSX reads", "a.tsx", "/* @jsx left */\nconst a = <div/>;", "/* @jsx right */\nconst a = <div/>;"],
+    ["a comment that switches the types off", "a.ts", "// @ts-nocheck\nconst a = 1;", "const a = 1;"],
+    ["a comment that brings types", "a.ts", '/// <reference types="bun" />\nconst a = 1;', '/// <reference types="node" />\nconst a = 1;'],
+    ["another program that starts a script", "a.ts", "#!/usr/bin/env bun\na();", "#!/usr/bin/env node\na();"],
+    ["another program that starts a Python script", "a.py", "#!/usr/bin/env python3\na()\n", "#!/usr/bin/env python2\na()\n"],
+    ["another encoding of a Python script", "a.py", "# coding: utf-8\na()\n", "# coding: latin-1\na()\n"],
+    ["what a Python script installs", "a.py", '# /// script\n# dependencies = ["one"]\n# ///\na()\n', '# /// script\n# dependencies = ["two"]\n# ///\na()\n'],
   ])("changes with %s", (_name, path, before, after) => {
     expect(hashesOf(path, after)).not.toEqual(hashesOf(path, before));
   });
@@ -73,6 +80,8 @@ describe("the hash of a file", () => {
     ["spaces and comments in Python", "a.py", "a = f(1,2)\n\n# one\nb = (1, \\\n  2)\n", "a=f( 1, 2 )  # é 😀\nb = (1,\n  # two\n  2)\n"],
     ["the version of the package", "package.json", '{"name":"a","version":"1.0.0"}', '{"name":"a","version":"1.0.1"}'],
     ["a comment in YAML", "a.yml", "a: 1 # one\n", "a: 1\n"],
+    ["a comment that only names an instruction", "a.ts", "const a = 1; // Not @jsx, and no @ts-nocheck", "const a = 1;"],
+    ["a comment about the encoding further down", "a.py", "a()\nb()\n# coding: latin-1\n", "a()\nb()\n"],
   ])("stays with %s", (_name, path, before, after) => {
     expect(hashesOf(path, after)).toEqual(hashesOf(path, before));
   });
@@ -101,6 +110,18 @@ describe("the hash of a file", () => {
   test("a file that nothing can read is one part", () => {
     expect(readCode([{ path: "a.ts", text: "const a = (;" }])[0]).toMatchObject({ isOpaque: true, symbols: [{ id: "a.ts" }] });
   });
+});
+
+test.each<[string, string]>([
+  ["a counter at the end of a line", "onA: count++\n property int b: 1"],
+  ["a condition in front of its line", "onA: if (a)\n    run()\n property int b: 1"],
+  ["a second way in front of its line", "onA: if (a) run()\n else\n    stop()\n property int b: 1"],
+  ["a call at the end of a line", "a: run()\n property int b: 1"],
+])("the reader of QML knows where a value ends with %s", (_name, text) => {
+  const [file] = readCode([{ path: "A.qml", text: `Item {\n ${text}\n}\n` }]);
+
+  expect(file?.isOpaque).toBeUndefined();
+  expect(file?.symbols.find(({ id }) => id.endsWith("#b"))).toMatchObject({ line: text.split("\n").length + 1 });
 });
 
 test("a pattern can name a part of a file", () => {
@@ -183,6 +204,6 @@ describe("a project", () => {
   });
 
   test("the eval of the examples counts each one that has a name to break", async () => {
-    expect(await evaluateExamples(read())).toEqual({ made: 4, unnoticed: [] });
+    expect(await evaluateExamples(read())).toEqual({ made: 4, unnoticed: [], untried: [] });
   });
 });
