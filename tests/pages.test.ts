@@ -40,6 +40,9 @@ describe("a wrong page", () => {
     ["a link to no file", "README.md", "main/src/index.ts", "main/src/none.ts", "no such file"],
     ["a link to a line that the file does not have", "README.md", "main/src/index.ts", "main/src/index.ts#L900", "the file ends at line 3"],
     ["a link to lines that the file does not have", "README.md", "main/src/index.ts", "main/src/index.ts#L2-L900", "the file ends at line 3"],
+    ["a link from the wiki to no section of the README", ".wiki/Home.md", "(Types)", "(https://github.com/someone/clock#nothing)", "no such section"],
+    ["a link to no section of the README in its own tab", ".wiki/Home.md", "(Types)", "(https://github.com/someone/clock/?tab=readme-ov-file#nothing)", "no such section"],
+    ["a link to no section of the README on a branch", ".wiki/Home.md", "(Types)", "(https://github.com/someone/clock/tree/main#nothing)", "no such section"],
     ["a link to lines in a wrong form", "README.md", "main/src/index.ts", "main/src/index.ts#L2-3", "a file has only lines, such as #L12"],
     ["a link to no file in the newest version", "README.md", "https://github.com/someone/clock/blob/main/src/index.ts", "http://www.GitHub.com/Someone/Clock/blob/HEAD/src/none.ts", "no such file"],
     ["a link to no page without https", "README.md", "https://github.com/someone/clock/wiki/Types#hand", "//github.com/someone/clock/wiki/Type", "no such page"],
@@ -65,6 +68,12 @@ describe("a wrong page", () => {
   test("a link with an encoded title, a query or a folder is right", () => {
     change("README.md", "See ", "[Index](./src/index.ts) [Folder](src) [Code](https://github.com/someone/clock/blob/main/src/index.ts?plain=1#L1) See ");
     change(".wiki/Home.md", "## Licence", "[Home](Home?plain=1) [Own](#own-place) <a name=\"own-place\"></a>\n\n[Café](#caf%C3%A9)\n\n## Café\n\n<!-- code: none -->\n\n## Licence");
+    expect(listProblems(read())).toEqual([]);
+  });
+
+  test.each(["#start", "#readme", "?tab=readme-ov-file#start", "?tab=MIT-1-ov-file#readme", ""])("a link from the wiki to the first page of the repository with %p is right", (end) => {
+    change("README.md", "See ", '<a name="start"></a> See ');
+    change(".wiki/Home.md", "(Types)", `(https://github.com/someone/clock${end})`);
     expect(listProblems(read())).toEqual([]);
   });
 

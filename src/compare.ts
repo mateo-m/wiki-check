@@ -281,6 +281,11 @@ export const findWikiFile = ({ repository, wikiFiles }: Project, link: string) =
 /** The path in the repository and the anchor of a link to GitHub. */
 const readFileLink = (repository: string, link: string) => {
   const name = escape(repository);
+  // The first page of the repository shows README.md, and `#readme` is GitHub's own address of it.
+  const [, section] = new RegExp(`^https://github\\.com/${name}(?:/tree/(?:main|HEAD))?/?(?:\\?tab=readme-ov-file)?#(?!readme$)(.+)`).exec(normalizeAddress(repository, link)) ?? [];
+
+  if (section !== undefined) return { path: "README.md", anchor: section };
+
   const [, path, anchor] = new RegExp(`^https://(?:github\\.com/${name}/(?:blob|tree|raw|blame|edit)|raw\\.githubusercontent\\.com/${name}(?:/refs/heads)?)/(?:main|HEAD)/([^#?]+)(?:\\?[^#]*)?(?:#(.*))?`).exec(normalizeAddress(repository, link)) ?? [];
 
   return path === undefined ? null : { path, anchor };
