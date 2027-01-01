@@ -4,6 +4,8 @@ const SPACE = /(?:\s|\/\/[^\n]*|\/\*[^]*?\*\/)+/y;
 const NUMBER = /0[xob][\da-f_]+n?|(?:\d[\d_]*\.?[\d_]*|\.\d[\d_]*)(?:e[+-]?\d+)?n?/iy;
 const WORD = /[\p{L}_$][\p{L}\p{N}_$]*/uy;
 const STRING = /"(?:[^"\\\n]|\\[^])*"?|'(?:[^'\\\n]|\\[^])*'?/y;
+/** A text of QML can have more than one line. */
+const LONG_STRING = /"(?:[^"\\]|\\[^])*"?|'(?:[^'\\]|\\[^])*'?/y;
 const PATTERN = /\/(?:[^/\\[\n]|\\.|\[(?:[^\]\\\n]|\\.)*\])+\/[a-z]*/y;
 const OPERATOR = />>>=|\.\.\.|===|!==|\*\*=|<<=|>>=|>>>|&&=|\|\|=|\?\?=|=>|==|!=|<=|>=|&&|\|\||\?\?|\?\.(?!\d)|\+\+|--|\+=|-=|\*=|\/=|%=|&=|\|=|\^=|\*\*|<<|>>|[^]/y;
 const BEFORE_PATTERN = new Set(["return", "typeof", "case", "in", "of", "delete", "void", "throw", "new", "do", "else", "yield", "await"]);
@@ -35,7 +37,7 @@ const findTemplateEnd = (text: string, start: number): number => {
 const canStartPattern = (before: string | undefined, isAfterCondition: boolean) =>
   before === undefined || BEFORE_PATTERN.has(before) || (before === ")" ? isAfterCondition : !/[\p{L}\p{N}_$\]}"'`]$/u.test(before));
 
-function* readTokens(text: string, start = 0): Generator<Omit<Token, "isLast">> {
+function* readTokens(text: string, start = 0, string = STRING): Generator<Omit<Token, "isLast">> {
   let position = start;
   let before: string | undefined;
   let isAfterCondition = false;
@@ -52,7 +54,7 @@ function* readTokens(text: string, start = 0): Generator<Omit<Token, "isLast">> 
         ? text.slice(position, findTemplateEnd(text, position))
         : matchAt(NUMBER, text, position) ||
           matchAt(WORD, text, position) ||
-          matchAt(STRING, text, position) ||
+          matchAt(string, text, position) ||
           (letter === "/" && canStartPattern(before, isAfterCondition) ? matchAt(PATTERN, text, position) : "") ||
           matchAt(OPERATOR, text, position);
 
@@ -65,24 +67,8 @@ function* readTokens(text: string, start = 0): Generator<Omit<Token, "isLast">> 
 }
 
 /** The parts of JavaScript, TypeScript or QML, without the comments. */
-export const tokenize = (text: string): readonly Token[] => {
-  const tokens = [...readTokens(text)];
+export const tokenize = (text: string, isQml = false): readonly Token[] => {
+  const tokens = [...readTokens(text, 0, isQml ? LONG_STRING : STRING)];
 
   return tokens.map((token, index) => ({ ...token, isLast: /\n/.test(text.slice(token.end, tokens[index + 1]?.start ?? text.length)) || index === tokens.length - 1 }));
 };
-
-const BEFORE_BREAK = /[\p{L}\p{N}_$)\]}"'`]$|^(?:\+\+|--)$/u;
-const AFTER_BREAK = /^(?:[\p{L}\p{N}_$"']|\+\+$|--$)/u;
-const ENDS_LINE = /^(?:return|break|continue|throw|yield|async)$/;
-
-/** The parts that decide what the code does. A new line is one of them where it can end a statement, such as after `return`. */
-export const listParts = (tokens: readonly Token[]): readonly string[] =>
-  tokens.flatMap((token, index) => {
-    const before = tokens[index - 1];
-    const next = tokens[index + 1];
-
-    // `[,]` is a list with one place, so only a comma after a value is layout.
-    if (token.text === "," && next && ")]}".includes(next.text) && before && !"[,".includes(before.text)) return [];
-
-    return before?.isLast && (ENDS_LINE.test(before.text) || (BEFORE_BREAK.test(before.text) && AFTER_BREAK.test(token.text))) ? ["\n", token.text] : [token.text];
-  });

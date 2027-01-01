@@ -7,7 +7,8 @@ export type Example = { readonly language: string; readonly code: string; /** Th
 export type ApiBlock = {
   readonly name: string;
   readonly token: Tokens.Table | Tokens.Code | null;
-  /** The place of the token in the parts of the page. */
+  /** The places of the marker and of the token in the parts of the page. */
+  readonly marker: number;
   readonly part: number;
 };
 
@@ -95,6 +96,9 @@ export const readPage = (name: string, source: string, file = ""): Page => {
 
   if (parts.join("") !== text) throw new Error(`${name} cannot be split into parts. Check the page for unusual characters.`);
 
+  walkTokens(tokens, (token) => {
+    if (token.type === "html") for (const [, , anchor = ""] of token.raw.matchAll(/\b(?:name|id)\s*=\s*(["'])([^"']+)\1/gi)) anchors.add(anchor);
+  });
   for (const [index, token] of tokens.entries()) {
     const last = groups.at(-1) as (typeof groups)[number];
 
@@ -137,7 +141,7 @@ export const readPage = (name: string, source: string, file = ""): Page => {
             // An example can follow the marker, and nothing may write over it.
             const isBlock = found?.type === "table" || (found?.type === "code" && isGeneratedCode(found as Tokens.Code));
 
-            blocks.push({ name: value, token: isBlock ? (found as Tokens.Table) : null, part: from + (isBlock ? next : index) });
+            blocks.push({ name: value, marker: from + index, token: isBlock ? (found as Tokens.Table) : null, part: from + (isBlock ? next : index) });
           }
         }
       }

@@ -5,7 +5,7 @@ import ts from "typescript";
 import type { Api } from "./api.js";
 import { addNameChecks, addScriptCheck } from "./names.js";
 import type { Example, Page } from "./pages.js";
-import type { Project } from "./project.js";
+import { type Project, TEMPORARY_FOLDER } from "./project.js";
 import { findPython } from "./symbols.js";
 import { isShell } from "./ties.js";
 import { tokenize } from "./tokens.js";
@@ -36,7 +36,8 @@ TestCase {
 
         if (!object) fail("EXAMPLE " + data.tag + ": " + component.errorString());
         opened.push(object);
-        wait(20);
+        if (data.isWorker) tryVerify(function () { return object.isChecked; }, 5000, "EXAMPLE " + data.tag + ": the worker script did not run to its end");
+        else wait(20);
     }
 
     // A late answer can reach an example that is gone, and that is no mistake in it.
@@ -85,7 +86,7 @@ const PARSERS: Readonly<Record<string, (code: string) => unknown>> = {
 
 const parseExample = ({ place, language, code }: Located): readonly string[] => {
   try {
-    PARSERS[language]?.(code);
+    if (Object.hasOwn(PARSERS, language)) PARSERS[language]?.(code);
 
     return [];
   } catch (error) {
@@ -129,7 +130,7 @@ const checkTypes = (examples: readonly Located[], folder: string, project: Proje
   }
 
   const program = ts.createProgram([...files.keys()], {
-    ...{ noEmit: true, strict: true, skipLibCheck: true, types: ["bun"], paths: findOwnModules(project), allowJs: true, checkJs: true, jsx: ts.JsxEmit.Preserve },
+    ...{ noEmit: true, strict: true, skipLibCheck: true, types: ["bun"], paths: findOwnModules(project), allowJs: true, checkJs: true, noUncheckedSideEffectImports: true, jsx: ts.JsxEmit.Preserve },
     ...{ target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext },
   });
 
@@ -157,7 +158,7 @@ const toUrl = (path: string) => `file:///${path.replaceAll("\\", "/").replace(/^
 const checkQml = async (examples: readonly Located[], folder: string, { root, config }: Project, api: Api): Promise<readonly string[]> => {
   const external = Object.values(config.external ?? {}).flat();
   const { header = "import QtQuick 2.15", folders = {}, standIns, values = {} } = config.examples ?? {};
-  const tests: { tag: string; file: string }[] = [];
+  const tests: { tag: string; file: string; isWorker: boolean }[] = [];
   const places = new Map<string, string>();
   const prepared = new Set<string>();
   const used = new Set<string>();
@@ -181,11 +182,19 @@ const checkQml = async (examples: readonly Located[], folder: string, { root, co
     const opened = isScript ? `Opened${index}.qml` : name;
     const isWorker = isScript && /\bWorkerScript\b/.test(code);
 
-    writeFileSync(join(own, name), isScript ? addScriptCheck(code, place, external, isWorker ? "worker" : ending === "mjs" ? "module" : "script") : addValues(addNameChecks(completeQml(code, header), place, api, external), values, usedValues));
-    if (isScript) {
-      writeFileSync(join(own, opened), `import QtQuick 2.15\n${isWorker ? "" : `import "${name}" as Example\n`}Item { ${isWorker ? `WorkerScript { source: "${name}" }` : "Component.onCompleted: Example.wikiCheck()"} }\n`);
-    }
-    tests.push({ tag: place, file: toUrl(join(own, opened)) });
+    if (isWorker) {
+      // Another example can use the worker, and it must not get the answer of the check.
+      const checked = `Checked${index}.${ending}`;
+
+      places.set(toUrl(join(own, checked)), place);
+      writeFileSync(join(own, name), code);
+      writeFileSync(join(own, checked), addScriptCheck(code, place, external, "worker"));
+      writeFileSync(join(own, opened), `import QtQuick 2.15\nItem { id: page; property bool isChecked: false; WorkerScript { source: "${checked}"; onMessage: if (messageObject.wikiCheck) page.isChecked = true } }\n`);
+    } else if (isScript) {
+      writeFileSync(join(own, name), addScriptCheck(code, place, external, ending === "mjs" ? "module" : "script"));
+      writeFileSync(join(own, opened), `import QtQuick 2.15\nimport "${name}" as Example\nItem { Component.onCompleted: Example.wikiCheck() }\n`);
+    } else writeFileSync(join(own, name), addValues(addNameChecks(completeQml(code, header), place, api, external), values, usedValues));
+    tests.push({ tag: place, file: toUrl(join(own, opened)), isWorker });
   }
 
   const unused = Object.keys(values).filter((name) => !usedValues.has(name)).map((name) => `wiki.json lists ${name} in examples.values, and no example needs it`);
@@ -228,12 +237,12 @@ const checkQml = async (examples: readonly Located[], folder: string, { root, co
   return [`The QML examples did not run:\n${output}${errors}`];
 };
 
-const NAMES: Readonly<Record<string, string>> = { typescript: "ts", javascript: "js", mjs: "js", py: "python" };
+const NAMES = new Map([["typescript", "ts"], ["javascript", "js"], ["mjs", "js"], ["py", "python"]]);
 
 export const checkExamples = async (project: Project, api: Api): Promise<ExampleReport> => {
   const { config, pages, files } = project;
   const examples = pages.flatMap((page: Page) =>
-    page.sections.flatMap(({ key, examples: own }) => own.map((example, index): Located => ({ ...example, language: NAMES[example.language] ?? example.language, page: page.name, place: `${key}, example ${index + 1}` }))),
+    page.sections.flatMap(({ key, examples: own }) => own.map((example, index): Located => ({ ...example, language: NAMES.get(example.language) ?? example.language, page: page.name, place: `${key}, example ${index + 1}` }))),
   );
   const isQml = files.some(({ path }) => path.endsWith(".qml"));
   const select = (...languages: string[]) => examples.filter(({ language }) => languages.includes(language));
@@ -250,7 +259,7 @@ export const checkExamples = async (project: Project, api: Api): Promise<Example
 
   if (typed.length + opened.length > 0) {
     // The examples are inside the repository, so they find its packages.
-    const folder = mkdtempSync(join(project.root, ".wiki-examples-"));
+    const folder = mkdtempSync(join(project.root, TEMPORARY_FOLDER));
 
     try {
       if (typed.length > 0) problems.push(...checkTypes(typed, folder, project));

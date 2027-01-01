@@ -6,16 +6,35 @@ import { type QmlMember, type QmlObject, parseQml } from "./qml.js";
 /** The names that a piece of JavaScript takes from outside, and the first member that it reads from each one. */
 type Free = { readonly names: ReadonlySet<string>; readonly members: ReadonlySet<string> };
 
-/** Qt gives these to a handler that is not a function. */
-const EVENT_NAMES = new Set(["mouse", "wheel", "event", "drag", "drop", "gesture", "touchPoints", "pinch", "close", "messageObject"]);
+/** The names that Qt gives to a handler that is not a function. */
+const EVENT_NAMES: Readonly<Record<string, readonly string[]>> = {
+  mouse: ["clicked", "doubleClicked", "pressAndHold", "pressed", "released", "positionChanged"],
+  touchPoints: ["pressed", "released", "updated", "touchUpdated", "canceled"],
+  pinch: ["pinchStarted", "pinchUpdated", "pinchFinished", "smartZoom"],
+  drag: ["entered", "positionChanged"],
+  link: ["linkActivated", "linkHovered"],
+  index: ["itemAdded", "itemRemoved"],
+  item: ["itemAdded", "itemRemoved"],
+  ...{ drop: ["dropped"], wheel: ["wheel"], gesture: ["gestureStarted"], close: ["closing"], messageObject: ["message"] },
+};
 /** Qt reads the inside of these itself, so nobody can add a property there. */
 const CLOSED_TYPES = new Set(["Component", "Connections", "ListElement", "PropertyChanges", "AnchorChanges", "ParentChange"]);
 
 const hasMistake = (source: ts.SourceFile) => ((source as unknown as { readonly parseDiagnostics?: readonly unknown[] }).parseDiagnostics?.length ?? 0) > 0;
 const parse = (code: string) => ts.createSourceFile("example.ts", code, ts.ScriptTarget.ESNext, true);
 
+/** Finds what each name in one piece of code stands for, without the types of any library. */
+const createChecker = (source: ts.SourceFile) =>
+  ts
+    .createProgram([source.fileName], { noLib: true, noResolve: true, types: [], target: ts.ScriptTarget.ESNext }, {
+      ...{ getSourceFile: (path) => (path === source.fileName ? source : undefined), fileExists: (path) => path === source.fileName, readFile: () => undefined },
+      ...{ getDefaultLibFileName: () => "", getCurrentDirectory: () => "", getCanonicalFileName: (path) => path, useCaseSensitiveFileNames: () => true },
+      ...{ getNewLine: () => "\n", writeFile: () => undefined },
+    })
+    .getTypeChecker();
+
 const listFree = (source: ts.SourceFile): Free => {
-  const declared = new Set(["arguments", "undefined"]);
+  const checker = createChecker(source);
   const names = new Set<string>();
   const members = new Set<string>();
 
@@ -30,13 +49,11 @@ const listFree = (source: ts.SourceFile): Free => {
     return !((ts.isMethodDeclaration(parent) || ts.isPropertyDeclaration(parent) || ts.isAccessor(parent)) && parent.name === node) && !ts.isImportSpecifier(parent) && !ts.isExportSpecifier(parent);
   };
 
+  const isDeclared = (node: ts.Identifier) => (ts.isShorthandPropertyAssignment(node.parent) ? checker.getShorthandAssignmentValueSymbol(node.parent) : checker.getSymbolAtLocation(node)) !== undefined;
+
   const visit = (node: ts.Node) => {
     if (ts.isTypeNode(node)) return;
-
-    const { name } = node as { readonly name?: ts.Node };
-
-    if (name && ts.isIdentifier(name) && (ts.isVariableDeclaration(node) || ts.isParameter(node) || ts.isBindingElement(node) || ts.isFunctionLike(node) || ts.isClassLike(node) || ts.isImportClause(node) || ts.isNamespaceImport(node) || ts.isImportSpecifier(node))) declared.add(name.text);
-    else if (ts.isIdentifier(node) && isReference(node)) {
+    if (ts.isIdentifier(node) && isReference(node) && !isDeclared(node)) {
       names.add(node.text);
       if (ts.isPropertyAccessExpression(node.parent)) members.add(`${node.text}.${node.parent.name.text}`);
     }
@@ -45,23 +62,28 @@ const listFree = (source: ts.SourceFile): Free => {
 
   visit(source);
 
-  const isFree = (name: string) => !declared.has(name.split(".")[0] ?? "");
-
-  return { names: new Set([...names].filter(isFree)), members: new Set([...members].filter(isFree)) };
+  return { names, members };
 };
 
 const NOTHING: Free = { names: new Set(), members: new Set() };
 
-const readMember = ({ kind, name, value, tokens }: QmlMember, text: string, given: ReadonlySet<string>): Free => {
+/** The names that the signal behind `onClicked` or `Keys.onPressed` gives to its handler. */
+const listGiven = (handler: string, signals: ReadonlyMap<string, readonly string[]>): readonly string[] => {
+  const [, first = "", rest = ""] = /(?:^|\.)on(\p{Lu})([^.]*)$/u.exec(handler) ?? [];
+  const signal = `${first.toLowerCase()}${rest}`;
+
+  return handler.startsWith("Keys.") ? ["event"] : [...Object.entries(EVENT_NAMES).flatMap(([name, owners]) => (owners.includes(signal) ? [name] : [])), ...(signals.get(signal) ?? [])];
+};
+
+const readMember = ({ kind, name, value, tokens }: QmlMember, text: string, signals: ReadonlyMap<string, readonly string[]>): Free => {
   if (kind === "method") return listFree(parse(text.slice(tokens[0]?.start, tokens.at(-1)?.end)));
   if (!value || (kind !== "binding" && kind !== "property")) return NOTHING;
 
   const expression = parse(`(${value})`);
   const free = listFree(hasMistake(expression) ? parse(value) : expression);
 
-  if (!/(?:^|\.)on\p{Lu}/u.test(name)) return free;
-
-  const isKnown = (item: string) => !given.has(item.split(".")[0] ?? "");
+  const given = listGiven(name, signals);
+  const isKnown = (item: string) => !given.includes(item.split(".")[0] ?? "");
 
   return { names: new Set([...free.names].filter(isKnown)), members: new Set([...free.members].filter(isKnown)) };
 };
@@ -91,11 +113,14 @@ const createProbes = (place: string, { names, members }: Free, external: readonl
 export const addNameChecks = (text: string, place: string, { entries }: Api, external: readonly string[]): string => {
   const { root } = parseQml(text);
   const places: { readonly at: number; readonly code: string }[] = [];
-  const given = new Set([...EVENT_NAMES, ...entries.flatMap(({ members }) => members.filter(({ kind }) => kind === "signal").flatMap(({ label }) => (/\((.*)\)/.exec(label)?.[1] ?? "").split(",").map(readParameter)))]);
+  const signals = new Map<string, readonly string[]>();
+  const addSignal = (name: string, parameters: readonly string[]) => signals.set(name, [...(signals.get(name) ?? []), ...parameters.map(readParameter)]);
+
+  for (const { kind, name, label } of entries.flatMap(({ members }) => members)) if (kind === "signal") addSignal(name, (/\((.*)\)/.exec(label)?.[1] ?? "").split(","));
 
   const collectSignals = ({ members }: QmlObject) => {
-    for (const { kind, parameters = [], child } of members) {
-      if (kind === "signal") for (const parameter of parameters) given.add(readParameter(parameter));
+    for (const { kind, name, parameters = [], child } of members) {
+      if (kind === "signal") addSignal(name, parameters);
       if (child) collectSignals(child);
     }
   };
@@ -105,7 +130,7 @@ export const addNameChecks = (text: string, place: string, { entries }: Api, ext
     const chains = new Set<string>();
 
     for (const member of members) {
-      const free = member.child ? visit(member.child) : readMember(member, text, given);
+      const free = member.child ? visit(member.child) : readMember(member, text, signals);
 
       for (const name of free.names) names.add(name);
       for (const name of free.members) chains.add(name);
@@ -127,10 +152,10 @@ export const addNameChecks = (text: string, place: string, { entries }: Api, ext
   return places.sort((a, b) => b.at - a.at).reduce((result, { at, code }) => `${result.slice(0, at)}${code}${result.slice(at)}`, text);
 };
 
-/** Adds a function to a script that checks its names, and in a worker the check itself. */
+/** Adds a function to a script that checks its names. A worker runs it, and then tells the page that it did. */
 export const addScriptCheck = (code: string, place: string, external: readonly string[], kind: "script" | "module" | "worker"): string => {
   const probes = createProbes(place, listFree(parse(code.replace(/^[ \t]*\.(?:pragma|import)\b.*$/gm, ""))), [...external, ...[...code.matchAll(/^\s*\.import\s+.*\bas\s+(\w+)/gm)].map(([, name = ""]) => name)]);
   const check = `function wikiCheck() { ${probes} }`;
 
-  return `${code.trimEnd()}\n${kind === "module" ? "export " : ""}${check}${kind === "worker" ? " wikiCheck();" : ""}\n`;
+  return `${code.trimEnd()}\n${kind === "module" ? "export " : ""}${check}${kind === "worker" ? " wikiCheck(); WorkerScript.sendMessage({ wikiCheck: true });" : ""}\n`;
 };

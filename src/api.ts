@@ -74,12 +74,14 @@ const PUBLIC_KINDS = new Set(["property", "signal", "method", "enum"]);
 const readQmlFolder = (files: Files, folder: string): readonly Entry[] => {
   const lines = getFile(files, posix.join(folder, "qmldir")).text.split(/\r?\n/);
   const given = lines.flatMap((line) => {
-    const [, name = "", path = ""] = /^\s*(?:singleton\s+)?([A-Z]\w*)\s+(?:[\d.]+\s+)?(\S+\.qml)\s*(?:#.*)?$/.exec(line) ?? [];
+    const [, name = "", version = "", path = ""] = /^\s*(?:singleton\s+)?([A-Z]\w*)\s+(?:([\d.]+)\s+)?(\S+\.qml)\s*(?:#.*)?$/.exec(line) ?? [];
+    const [major = Infinity, minor = 0] = version === "" ? [] : version.split(".").map(Number);
 
-    return name ? [{ name, file: posix.join(folder, path) }] : [];
+    return name ? [{ name, major, minor, file: posix.join(folder, path) }] : [];
   });
-  // The last line of a name is its newest version.
-  const queue = [...new Map(given.map((type) => [type.name, type])).values()];
+  // An app that imports the newest version gets the newest file of each type.
+  const newest = new Map(given.toSorted((a, b) => (a.major === b.major ? a.minor - b.minor : a.major - b.major)).map((type) => [type.name, type]));
+  const queue: { readonly name: string; readonly file: string }[] = [...new Map(given.map(({ name }) => [name, newest.get(name) as (typeof given)[number]])).values()];
   const entries = new Map<string, Entry>();
 
   for (let next = queue.shift(); next; next = queue.shift()) {
@@ -123,6 +125,26 @@ const readScript = (files: Files, path: string): readonly Entry[] => {
   return [{ name: basename(path), file: path, signature: null, members }];
 };
 
+const DIFFERENT = Symbol("different defaults");
+
+/** TypeScript alone knows all ways in which `export type` can take away the value of a name, so this lets it compile a use of each one. */
+const findTypeOnly = (program: ts.Program, place: string, names: readonly string[]): ReadonlySet<string> => {
+  const probe = `${place.replaceAll("\\", "/")}.wiki-check.ts`;
+  const text = `import { ${names.map((name, index) => `${/^[\w$]+$/.test(name) ? name : JSON.stringify(name)} as use${index}`).join(", ")} } from ${JSON.stringify(`./${basename(place)}`)};\n${names.map((_, index) => `void use${index};`).join("\n")}\n`;
+  const options = { ...program.getCompilerOptions(), allowImportingTsExtensions: true };
+  const host = ts.createCompilerHost(options);
+  const { fileExists, getSourceFile } = host;
+
+  host.fileExists = (path) => path === probe || fileExists(path);
+  host.getSourceFile = (path, version, ...rest) => (path === probe ? ts.createSourceFile(path, text, version, true) : (program.getSourceFile(path) ?? getSourceFile(path, version, ...rest)));
+
+  const tried = ts.createProgram([probe], options, host);
+  const source = tried.getSourceFile(probe);
+  const mistakes = tried.getSemanticDiagnostics(source).filter(({ code }) => code === 1361 || code === 1362);
+
+  return new Set(mistakes.map(({ start = 0 }) => names[text.slice(0, start).split("\n").length - 2] ?? ""));
+};
+
 /** The exports of a TypeScript file, and the types that they name. */
 const readExports = (files: Files, root: string, path: string): readonly Entry[] => {
   getFile(files, path);
@@ -140,7 +162,7 @@ const readExports = (files: Files, root: string, path: string): readonly Entry[]
   const format = ts.TypeFormatFlags.NoTruncation | ts.TypeFormatFlags.UseAliasDefinedOutsideCurrentScope;
   const entries = new Map<string, Entry>();
   const queue: { readonly name: string; readonly symbol: ts.Symbol }[] = [];
-  const defaults = new Map<ts.Symbol, string>();
+  const defaults = new Map<ts.Symbol, string | typeof DIFFERENT>();
   const isOwn = (declaration: ts.Declaration | undefined) => declaration !== undefined && !declaration.getSourceFile().fileName.includes("/node_modules/");
   const findPath = (symbol: ts.Symbol) => {
     const file = symbol.declarations?.[0]?.getSourceFile().fileName ?? place;
@@ -170,7 +192,7 @@ const readExports = (files: Files, root: string, path: string): readonly Entry[]
       const known = field.declarations?.map((declaration) => defaults.get(checker.getSymbolAtLocation((declaration as ts.PropertySignature).name) ?? field)).find((value) => value !== undefined);
 
       return {
-        ...{ name: field.name, label: field.name, default: formatCode(known ?? "") },
+        ...{ name: field.name, label: field.name, default: known === DIFFERENT ? "differs" : formatCode(known ?? "") },
         type: `${formatCode(findWrittenType(field, isOptional) ?? showType(isOptional ? checker.getNonNullableType(fieldType) : fieldType))}${isOptional ? ", optional" : ""}`,
       };
     });
@@ -188,7 +210,11 @@ const readExports = (files: Files, root: string, path: string): readonly Entry[]
 
       const value = ts.isIdentifier(element.initializer) ? checker.getSymbolAtLocation(element.initializer)?.valueDeclaration : undefined;
 
-      defaults.set(field, (value && ts.isVariableDeclaration(value) ? value.initializer : element.initializer)?.getText() ?? "");
+      const text = (value && ts.isVariableDeclaration(value) ? value.initializer : element.initializer)?.getText() ?? "";
+      const before = defaults.get(field);
+
+      // Two functions can give the same field other defaults, and the type has one row for it.
+      defaults.set(field, before === undefined || before === text ? text : DIFFERENT);
     }
   };
 
@@ -212,8 +238,12 @@ const readExports = (files: Files, root: string, path: string): readonly Entry[]
       for (const member of declaration.members) if (!(ts.getCombinedModifierFlags(member) & (ts.ModifierFlags.Private | ts.ModifierFlags.Protected))) ts.forEachChild(member, (node) => (ts.isBlock(node) ? undefined : followTypes(node)));
     }
 
+    const isAbstract = symbol.declarations?.some((declaration) => ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Abstract);
+    // Nobody outside can call `new` on the others.
+    const constructors = isAbstract ? [] : type.getConstructSignatures().filter(({ declaration }) => !declaration || !(ts.getCombinedModifierFlags(declaration as ts.Declaration) & (ts.ModifierFlags.Private | ts.ModifierFlags.Protected)));
+
     return [
-      ...type.getConstructSignatures().map((signature) => ({ name: "constructor", label: `new ${name}${clean(checker.signatureToString(signature, source, format | ts.TypeFormatFlags.WriteArrowStyleSignature)).replace(/ => [^]*$/, "")}`, type: "", default: "" })),
+      ...constructors.map((signature) => ({ name: "constructor", label: `new ${name}${clean(checker.signatureToString(signature, source, format | ts.TypeFormatFlags.WriteArrowStyleSignature)).replace(/ => [^]*$/, "")}`, type: "", default: "" })),
       ...readFields(type).filter((member) => member.name !== "prototype").map((member) => ({ ...member, label: `${name}.${member.name}` })),
       ...readFields(checker.getDeclaredTypeOfSymbol(symbol)),
     ];
@@ -259,7 +289,7 @@ const readExports = (files: Files, root: string, path: string): readonly Entry[]
   const exported = new Map(checker.getExportsOfModule(module).map((item) => [item.name, item.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(item) : item]));
 
   // `export type { Timer }` of a class gives its type, and nobody can make a new one with it.
-  const typeOnly = new Set(checker.getExportsOfModule(module).filter((item) => item.declarations?.some((declaration) => ts.isTypeOnlyImportOrExportDeclaration(declaration))).map(({ name }) => name));
+  const typeOnly = findTypeOnly(program, place, [...exported].filter(([, { flags }]) => flags & ts.SymbolFlags.Value).map(([name]) => name));
 
   for (const [name, symbol] of exported) queue.push({ name, symbol });
 
@@ -291,10 +321,17 @@ const readExports = (files: Files, root: string, path: string): readonly Entry[]
     const type = checker.getDeclaredTypeOfSymbol(symbol);
     const isTable = !type.isUnion() && (type.flags & ts.TypeFlags.Object) !== 0 && type.getCallSignatures().length === 0 && type.getProperties().length > 0 && !checker.isArrayType(type);
     const declaration = symbol.declarations?.[0];
+    // A file can export a type under another name than its own.
+    const showDeclaration = (node: ts.Declaration) => {
+      const own = ts.getNameOfDeclaration(node);
+      const at = (own?.getStart() ?? 0) - node.getStart();
+
+      return (own ? `${node.getText().slice(0, at)}${name}${node.getText().slice(at + own.getText().length)}` : node.getText()).replace(/^export\s+/, "");
+    };
 
     entries.set(name, {
       ...{ name, file: findPath(symbol), members: isTable ? readFields(type) : [] },
-      signature: isTable || !declaration ? null : declaration.getText().replace(/^export\s+/, ""),
+      signature: isTable || !declaration ? null : showDeclaration(declaration),
     });
   }
 

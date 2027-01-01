@@ -1,31 +1,41 @@
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 
-import type { Project } from "./project.js";
-import type { CodeSymbol } from "./symbols.js";
-import { createHashOf } from "./symbols.js";
+import { findWikiFile } from "./compare.js";
+import { type Project, TEMPORARY_FOLDER, matchPath } from "./project.js";
+import { type CodeFile, type CodeSymbol, createHashOf } from "./symbols.js";
 import type { Ties } from "./ties.js";
 
 export const LOCK_FILE = "wiki.lock.json";
-/** The settings decide what the check leaves out, so someone reads a change of them too. */
-export const CONFIG_FILE = "wiki.json";
 
-type Entry = { readonly text: string; readonly code: Readonly<Record<string, string>> };
+/** The text of a section and the parts of the code that it is about, when someone last read it. */
+type Entry = { readonly text: string; readonly code: ReadonlyMap<string, string> };
 
-export type Lock = {
+/** What someone has read. */
+export type Entries = {
+  /** What each file has outside its parts. */
+  readonly files: ReadonlyMap<string, string>;
+  readonly sections: ReadonlyMap<string, Entry>;
+};
+
+export type Lock = Entries & {
   /** The commit of the wiki that belongs to this code. */
   readonly wiki: string;
-  readonly sections: Readonly<Record<string, Entry>>;
 };
+
+type LockFile = { readonly wiki: string; readonly files: Readonly<Record<string, string>>; readonly sections: Readonly<Record<string, { readonly text: string; readonly code: Readonly<Record<string, string>> }>> };
 
 export const readLock = (root: string): Lock => {
   const file = join(root, LOCK_FILE);
 
-  if (!existsSync(file)) return { wiki: "", sections: {} };
+  if (!existsSync(file)) return { wiki: "", files: new Map(), sections: new Map() };
   try {
-    const { wiki = "", sections = {} } = JSON.parse(readFileSync(file, "utf8")) as Partial<Lock>;
+    const { wiki = "", files, sections = {} } = JSON.parse(readFileSync(file, "utf8")) as Partial<LockFile>;
 
-    return { wiki, sections };
+    // An older version of this package wrote a lock without the files, and nobody can compare its entries.
+    if (!files) return { wiki, files: new Map(), sections: new Map() };
+
+    return { wiki, files: new Map(Object.entries(files)), sections: new Map(Object.entries(sections).map(([key, { text, code }]) => [key, { text, code: new Map(Object.entries(code)) }])) };
   } catch (error) {
     throw new Error(`${LOCK_FILE} is damaged. Take it from Git again with \`git checkout ${LOCK_FILE}\`. (${error instanceof Error ? error.message : error})`);
   }
@@ -33,52 +43,109 @@ export const readLock = (root: string): Lock => {
 
 /** A stop in the middle leaves the old file, and not half of the new one. */
 export const writeWhole = (file: string, text: string) => {
-  const next = `${file}.new`;
+  const next = join(dirname(file), `${TEMPORARY_FOLDER}${crypto.randomUUID()}`);
 
-  writeFileSync(next, text);
-  renameSync(next, file);
+  try {
+    writeFileSync(next, text, { flag: "wx" });
+    renameSync(next, file);
+  } finally {
+    rmSync(next, { force: true });
+  }
 };
 
-export const writeLock = (root: string, { wiki, sections }: Lock) => {
-  const sorted = Object.fromEntries(Object.entries(sections).sort(([a], [b]) => (a < b ? -1 : 1)));
+const sortEntries = <T>(items: ReadonlyMap<string, T>) => Object.fromEntries([...items].sort(([a], [b]) => (a < b ? -1 : 1)));
 
-  writeWhole(join(root, LOCK_FILE), `${JSON.stringify({ wiki, sections: sorted }, null, 1)}\n`);
+export const writeLock = (root: string, { wiki, files, sections }: Lock) => {
+  const written: LockFile = { wiki, files: sortEntries(files), sections: sortEntries(new Map([...sections].map(([key, { text, code }]) => [key, { text, code: sortEntries(code) }]))) };
+
+  writeWhole(join(root, LOCK_FILE), `${JSON.stringify(written, null, 1)}\n`);
 };
 
-const listCode = ({ symbols, sections }: Ties, key: string) =>
-  Object.fromEntries([...(sections.get(key)?.keys() ?? [])].sort().map((id) => [id, symbols.get(id)?.hash ?? ""]));
+export const createEntries = (project: Project, code: readonly CodeFile[], ties: Ties): Entries => {
+  const sections = project.pages.flatMap((page) => page.sections).filter(({ key }) => ties.sections.has(key));
+  const isIgnored = (path: string) => project.config.ignore?.some((pattern) => matchPath(path, pattern)) ?? false;
+  // A picture in the wiki says something too, and the text has only its name.
+  const listPictures = (links: readonly string[]) => links.flatMap((link) => findWikiFile(project, link) ?? []).map((path) => createHashOf(readFileSync(join(project.wikiFolder, path))));
 
-export const createEntries = ({ pages, config }: Pick<Project, "pages" | "config">, ties: Ties): Readonly<Record<string, Entry>> => ({
-  [CONFIG_FILE]: { text: createHashOf(JSON.stringify(config)), code: {} },
-  ...Object.fromEntries(pages.flatMap(({ sections }) => sections).filter(({ key }) => ties.sections.has(key)).map(({ key, text }) => [key, { text: createHashOf(text.trim()), code: listCode(ties, key) }])),
-});
+  return {
+    files: new Map(code.flatMap(({ path, rest }) => (rest === null || isIgnored(path) ? [] : [[path, rest] as const]))),
+    sections: new Map(
+      sections.map(({ key, text, links }) => [
+        key,
+        { text: createHashOf([text.trimEnd(), ...listPictures(links)].join("\0")), code: new Map([...(ties.sections.get(key)?.keys() ?? [])].map((id) => [id, ties.symbols.get(id)?.hash ?? ""])) },
+      ]),
+    ),
+  };
+};
 
-export type Change = {
+type State = "new" | "gone" | "changed";
+
+export type FileChange = { readonly kind: "file"; readonly key: string; readonly state: State };
+
+export type SectionChange = {
+  readonly kind: "section";
   readonly key: string;
-  readonly kind: "new" | "gone" | "changed";
+  readonly state: State;
   readonly hasNewText: boolean;
   readonly changed: readonly CodeSymbol[];
   readonly added: readonly CodeSymbol[];
+  /** Parts that the code still has, and that the section no longer says anything about. */
+  readonly dropped: readonly CodeSymbol[];
+  /** The names of the parts that the code no longer has. */
   readonly removed: readonly string[];
 };
 
-/** Lists the sections that nobody has read since their text or their code changed. */
-export const listChanges = (old: Lock["sections"], now: Lock["sections"], symbols: Ties["symbols"]): readonly Change[] => {
+export type Change = FileChange | SectionChange;
+
+const listFileChanges = (old: Entries, now: Entries): readonly FileChange[] => {
+  const listShown = ({ sections }: Entries) => new Set([...sections.values()].flatMap(({ code }) => [...code.keys()].map((id) => id.split("#")[0])));
+  const shownNow = listShown(now);
+  const shownBefore = listShown(old);
+
+  return [
+    // The sections about a new file or a file that is gone already name it.
+    ...[...now.files].flatMap(([key, rest]): readonly FileChange[] => {
+      const before = old.files.get(key);
+
+      return before === undefined ? (shownNow.has(key) ? [] : [{ kind: "file", key, state: "new" }]) : before === rest ? [] : [{ kind: "file", key, state: "changed" }];
+    }),
+    ...[...old.files.keys()].filter((key) => !now.files.has(key) && !shownBefore.has(key)).map((key): FileChange => ({ kind: "file", key, state: "gone" })),
+  ];
+};
+
+const listSectionChanges = (old: Entries, now: Entries, symbols: Ties["symbols"]): readonly SectionChange[] => {
+  const nothing = { hasNewText: true, changed: [], added: [], dropped: [], removed: [] };
   const find = (ids: readonly string[]) => ids.flatMap((id) => symbols.get(id) ?? []);
 
   return [
-    ...Object.entries(now).flatMap(([key, { text, code }]): readonly Change[] => {
-      const before = Object.hasOwn(old, key) ? old[key] : undefined;
+    ...[...now.sections].flatMap(([key, { text, code }]): readonly SectionChange[] => {
+      const before = old.sections.get(key);
 
-      if (!before) return [{ key, kind: "new", hasNewText: true, changed: [], added: [], removed: [] }];
+      if (!before) return [{ kind: "section", key, state: "new", ...nothing }];
 
-      const changed = find(Object.keys(code).filter((id) => before.code[id] !== undefined && before.code[id] !== code[id]));
-      const added = find(Object.keys(code).filter((id) => before.code[id] === undefined));
-      const removed = Object.keys(before.code).filter((id) => code[id] === undefined);
+      const changed = find([...code.keys()].filter((id) => before.code.has(id) && before.code.get(id) !== code.get(id)));
+      const added = find([...code.keys()].filter((id) => !before.code.has(id)));
+      const lost = [...before.code.keys()].filter((id) => !code.has(id));
       const hasNewText = before.text !== text;
 
-      return hasNewText || changed.length + added.length + removed.length > 0 ? [{ key, kind: "changed", hasNewText, changed, added, removed }] : [];
+      return hasNewText || changed.length + added.length + lost.length > 0
+        ? [{ kind: "section", key, state: "changed", hasNewText, changed, added, dropped: find(lost), removed: lost.filter((id) => !symbols.has(id)) }]
+        : [];
     }),
-    ...Object.keys(old).filter((key) => !Object.hasOwn(now, key)).map((key): Change => ({ key, kind: "gone", hasNewText: true, changed: [], added: [], removed: [] })),
+    ...[...old.sections.keys()].filter((key) => !now.sections.has(key)).map((key): SectionChange => ({ kind: "section", key, state: "gone", ...nothing })),
   ];
+};
+
+/** Lists the sections and files that nobody has read since they changed. */
+export const listChanges = (old: Entries, now: Entries, symbols: Ties["symbols"]): readonly Change[] => [...listSectionChanges(old, now, symbols), ...listFileChanges(old, now)];
+
+/** Takes the new entries of these changes, and keeps the old ones of the others. */
+export const acceptChanges = (old: Entries, now: Entries, accepted: readonly Change[], waiting: readonly Change[]): Entries => {
+  const keep = <T>(before: ReadonlyMap<string, T>, after: ReadonlyMap<string, T>, kind: Change["kind"]) => {
+    const waits = new Set(waiting.filter((change) => change.kind === kind && !accepted.includes(change)).map(({ key }) => key));
+
+    return new Map([...[...after].filter(([key]) => !waits.has(key)), ...[...before].filter(([key]) => waits.has(key))]);
+  };
+
+  return { files: keep(old.files, now.files, "file"), sections: keep(old.sections, now.sections, "section") };
 };

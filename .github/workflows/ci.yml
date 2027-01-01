@@ -14,12 +14,17 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.5
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -qq --no-install-recommends qtdeclarative5-dev-tools qml-module-qtqml qml-module-qtquick2 qml-module-qtquick-window2 qml-module-qttest fonts-dejavu-core
+      # The runners cannot create an OpenGL context.
+      - run: printf 'QT_QPA_PLATFORM=offscreen\nQT_QUICK_BACKEND=software\n' >> "$GITHUB_ENV"
       - run: bun ci --ignore-scripts
       - run: bun run typecheck
       - run: bun test

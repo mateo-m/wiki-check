@@ -2,8 +2,9 @@ import { createHash } from "node:crypto";
 import { basename, extname, join } from "node:path";
 import ts from "typescript";
 
+import { type Edit, type Piece, findFirst, listLayout, rewrite, sortEdits } from "./layout.js";
 import { type QmlObject, parseQml } from "./qml.js";
-import { type Token, listParts, tokenize } from "./tokens.js";
+import { type Token, tokenize } from "./tokens.js";
 
 /** A part of the code with a name. The text of a file that has no name of its own is a symbol with the path of the file. */
 export type CodeSymbol = {
@@ -14,7 +15,7 @@ export type CodeSymbol = {
   readonly name: string;
   readonly line: number;
   readonly lastLine: number;
-  /** Changes with the code, and not with its comments or its layout. */
+  /** Changes with everything in the part, except comments and the space around them. */
   readonly hash: string;
   /** The names that it uses. */
   readonly words: ReadonlySet<string>;
@@ -24,35 +25,52 @@ export type CodeSymbol = {
   readonly isCode: boolean;
   /** `false` for a value that other code cannot name, such as `anchors.fill: parent` in QML. */
   readonly isDeclared: boolean;
+  /** Other files can import it under any name. */
+  readonly isDefault?: boolean;
 };
 
 export type CodeFile = {
   readonly path: string;
   readonly symbols: readonly CodeSymbol[];
+  /** Changes with everything that is in no part, such as the imports and the order of the parts. `null` for a file that the check leaves out. */
+  readonly rest: string | null;
   /** The names of the files that it uses, without their folders and endings. */
   readonly uses: ReadonlySet<string>;
+  /** The files whose names it gives to others with `export *`. */
+  readonly passes?: readonly string[];
   /** `true` when nothing can read the parts of the file, so it is one part. */
   readonly isOpaque?: boolean;
+  /** Why a file that should have parts has none. */
+  readonly problem?: string;
 };
 
 export type SourceFile = { readonly path: string; readonly text: string };
 
-const DATA = /\.(?:jsonc?|ya?ml|toml|lock|txt|md|markdown|csv|svg|png|jpe?g|gif|webp|avif|ico|icns|mp[34]|webm|woff2?|[ot]tf|tgz|zip|pdf|qrc|plist|xml|html|css)$|(?:^|\/)(?:qmldir|LICENSE|[^/]*\.txt|\.[^/]*)$/i;
-/** The pages are not code, wiki.json has its own place in the lock, and the other files say nothing that a page can describe. */
-const IGNORED = /(?:^|\/)(?:wiki\.json|wiki\.lock\.json|bun\.lock|uv\.lock|package-lock\.json|\.gitignore|\.gitattributes|\.editorconfig)$|\.(?:md|markdown)$/i;
+/** The files that the check leaves out in each project. Other files of Git that say nothing for a page belong in `ignore`. */
+export const LEFT_OUT = ["wiki.lock.json", "**/bun.lock", "**/uv.lock", "**/package-lock.json", "**/.gitignore", "**/.gitattributes", "**/.editorconfig", "**/*.md", "**/*.markdown"];
+const IGNORED = LEFT_OUT.map((pattern) => new Bun.Glob(pattern));
+/** Files without names that a page could use. */
+const DATA = /\.(?:txt|csv|svg|png|jpe?g|gif|webp|avif|ico|icns|mp[34]|webm|woff2?|[ot]tf|tgz|zip|pdf|qrc|plist|xml|html|css|lock)$|(?:^|\/)(?:qmldir|LICENSE|\.[^/]*)$/i;
+/** What a file calls the part that it imports without a name. No code has this word. */
+export const DEFAULT_IMPORT = "the default import";
 const WORD = /[\p{L}_$][\p{L}\p{N}_$]*/gu;
 
 export const createHashOf = (text: string | Uint8Array) => createHash("sha256").update(text).digest("hex").slice(0, 12);
 
 const readNumber = (text: string) => String(Number(text.replaceAll("_", "").replace(/n$/, "")));
 
+/** Places in a file that belong to one name. The parts inside them have their own draft. */
 type Draft = {
   readonly id: string;
   readonly name: string;
-  readonly start: number;
-  readonly tokens: readonly Token[];
-  /** What else decides the hash, such as the order of the parts inside it. */
-  readonly order?: readonly string[];
+  readonly spans: readonly (readonly [number, number])[];
+  /** What else decides what the part is, such as the file that an export comes from. */
+  readonly origin?: string;
+  readonly words?: ReadonlySet<string>;
+  readonly literals?: ReadonlySet<string>;
+  readonly isCode?: boolean;
+  readonly isDeclared?: boolean;
+  readonly isDefault?: boolean;
 };
 
 const countLine = (text: string, position: number) => text.slice(0, position).split("\n").length;
@@ -62,10 +80,9 @@ const getStem = (path: string) => (path.split("/").at(-1) ?? path).replace(/(?<=
 const listUses = (tokens: readonly Token[]) =>
   new Set(tokens.flatMap(({ text }) => (/^["'].*\//.test(text) || /^["'].*\.\w+["']$/.test(text) ? [getStem(text.slice(1, -1))] : /^\p{Lu}/u.test(text) ? [text] : [])));
 
-const createSymbol = (file: SourceFile, { id, name, start, tokens, order = [] }: Draft, imports: ReadonlyMap<string, string> = new Map()): CodeSymbol => {
+const readWords = (tokens: readonly Token[]) => {
   const words = new Set<string>();
   const literals = new Set<string>();
-  const parts = [...listParts(tokens), ...order];
 
   for (const { text } of tokens) {
     if (/^[\p{L}_$]/u.test(text)) words.add(text);
@@ -77,9 +94,28 @@ const createSymbol = (file: SourceFile, { id, name, start, tokens, order = [] }:
     }
   }
 
-  for (const word of [...words].sort()) if (imports.has(word)) parts.push(`${word}<${imports.get(word)}`);
+  return { words, literals };
+};
 
-  return { id, file: file.path, name, line: countLine(file.text, start), lastLine: countLine(file.text, tokens.at(-1)?.end ?? start), hash: createHashOf(parts.join("\0")), words, literals, isCode: true, isDeclared: true };
+const NO_WORDS: ReadonlySet<string> = new Set();
+
+/**
+ * Makes the parts of a file. Each character belongs to a part or to the rest, so no change can be in neither of them.
+ * A part, and the rest, have only the names of the parts inside them, in their order.
+ */
+const splitFile = ({ path, text }: SourceFile, drafts: readonly Draft[], layout: readonly Edit[]) => {
+  const holes = drafts.flatMap(({ name, spans }) => spans.map(([start, end]): Edit => ({ start, end, text: `\0${name}\0` })));
+  const edits = sortEdits([...layout, ...holes]);
+  const write = (start: number, end: number) => rewrite(text, start, end, edits);
+
+  return {
+    rest: createHashOf(write(-1, text.length + 1)),
+    symbols: drafts.map(({ id, name, spans, origin = "", words = NO_WORDS, literals = NO_WORDS, isCode = true, isDeclared = true, isDefault = false }): CodeSymbol => ({
+      ...{ id, file: path, name: name || basename(path), words, literals, isCode, isDeclared, isDefault },
+      ...{ line: countLine(text, spans[0]?.[0] ?? 0), lastLine: countLine(text, spans.at(-1)?.[1] ?? 0) },
+      hash: createHashOf([...spans.map(([start, end]) => write(start, end)), origin].join("\0")),
+    })),
+  };
 };
 
 /** Gives the second symbol with the same name the end `:2`. */
@@ -98,98 +134,134 @@ const nameOnce = () => {
 /** JavaScript for QML can start with lines such as `.pragma library`, which TypeScript does not know. */
 const DIRECTIVE = /^[ \t]*\.(?:pragma|import)\b.*$/gm;
 
-/** Tells whether the place of a value in the file matters, because it calls something or uses another part when the file loads. */
-const isOrdered = (node: ts.Node | undefined, names: ReadonlySet<string>): boolean => {
-  if (!node || ts.isFunctionLike(node) || ts.isTypeNode(node)) return false;
-  if (ts.isCallExpression(node) || ts.isNewExpression(node) || ts.isAwaitExpression(node) || ts.isTaggedTemplateExpression(node) || ts.isDeleteExpression(node) || ts.isPostfixUnaryExpression(node)) return true;
-  if (ts.isPrefixUnaryExpression(node) && (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)) return true;
-  if (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment) return true;
-  if (ts.isIdentifier(node) && names.has(node.text)) return true;
+const hasMistake = (source: ts.SourceFile) => (source as unknown as { readonly parseDiagnostics: readonly unknown[] }).parseDiagnostics.length > 0;
 
-  return ts.forEachChild(node, (child) => isOrdered(child, names) || undefined) ?? false;
-};
+type Import = { readonly from: string; readonly name: string };
 
-const readScript = (file: SourceFile): CodeFile => {
-  const source = ts.createSourceFile(file.path, file.text.replace(DIRECTIVE, (line) => " ".repeat(line.length)), ts.ScriptTarget.ESNext, true, /\.[jt]sx$/.test(file.path) ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
-
-  if ((source as unknown as { readonly parseDiagnostics: readonly unknown[] }).parseDiagnostics.length > 0) return createFile(file, [readWhole(file, true)], true);
-
-  const imports = new Map<string, string>();
-  const drafts: Draft[] = [];
-  const rest: Token[] = [];
-  /** The parts that run when the file loads, in their order. */
-  const order: string[] = [];
-  const createName = nameOnce();
-  const all = tokenize(file.text);
-  const select = (start: number, end: number) => all.filter((token) => token.start >= start && token.end <= end);
-  const values = new Set(source.statements.flatMap((node) => (ts.isVariableStatement(node) ? node.declarationList.declarations.map(({ name }) => name.getText(source)) : ts.isClassDeclaration(node) || ts.isEnumDeclaration(node) ? [node.name?.text ?? ""] : [])));
-
-  const add = (name: string, node: ts.Node, { tokens = select(node.getStart(source), node.end), inner = [] }: { tokens?: readonly Token[]; inner?: readonly string[] } = {}) => {
-    const unique = createName(name);
-
-    drafts.push({ id: `${file.path}#${unique}`, name: unique, start: node.getStart(source), tokens, order: inner });
-
-    return unique;
-  };
+const listImports = (source: ts.SourceFile): ReadonlyMap<string, Import> => {
+  const imports = new Map<string, Import>();
 
   for (const node of source.statements) {
-    if (ts.isImportDeclaration(node) && node.importClause) {
-      const from = (node.moduleSpecifier as ts.StringLiteral).text;
-      const { name, namedBindings: bindings } = node.importClause;
-      const kind = node.importClause.isTypeOnly ? "type " : "";
+    if (!ts.isImportDeclaration(node) || !node.importClause) continue;
 
-      if (name) imports.set(name.text, `${kind}default:${from}`);
-      if (bindings && ts.isNamespaceImport(bindings)) imports.set(bindings.name.text, `${kind}*:${from}`);
-      if (bindings && ts.isNamedImports(bindings)) for (const item of bindings.elements) imports.set(item.name.text, `${kind || (item.isTypeOnly ? "type " : "")}${(item.propertyName ?? item.name).text}:${from}`);
-    } else if (ts.isExportDeclaration(node) && node.exportClause && ts.isNamedExports(node.exportClause)) {
-      const head = select(node.getStart(source), node.exportClause.getStart(source));
-      const from = node.moduleSpecifier ? select(node.moduleSpecifier.getStart(source), node.moduleSpecifier.end) : [];
+    const file = (node.moduleSpecifier as ts.StringLiteral).text;
+    const { name, namedBindings: bindings, isTypeOnly } = node.importClause;
+    const kind = isTypeOnly ? "type " : "";
 
-      for (const item of node.exportClause.elements) add(item.name.text, item, { tokens: [...head, ...select(item.getStart(source), item.end), ...from] });
-    } else if (ts.isVariableStatement(node)) {
-      const [first] = node.declarationList.declarations;
-      const head = first ? select(node.getStart(source), first.getStart(source)) : [];
+    if (name) imports.set(name.text, { from: `${kind}default:${file}`, name: DEFAULT_IMPORT });
+    if (bindings && ts.isNamespaceImport(bindings)) imports.set(bindings.name.text, { from: `${kind}*:${file}`, name: bindings.name.text });
+    if (bindings && ts.isNamedImports(bindings)) {
+      for (const item of bindings.elements) {
+        const own = (item.propertyName ?? item.name).text;
 
-      for (const declaration of node.declarationList.declarations) {
-        const name = add(ts.isIdentifier(declaration.name) ? declaration.name.text : declaration.name.getText(source).replace(/\s+/g, " "), declaration, { tokens: [...head, ...select(declaration.getStart(source), declaration.end)] });
-
-        if (isOrdered(declaration.initializer, values)) order.push(name);
+        imports.set(item.name.text, { from: `${kind || (item.isTypeOnly ? "type " : "")}${own}:${file}`, name: own });
       }
-    } else if (ts.isClassDeclaration(node)) {
-      const name = node.name?.text ?? "default";
-      const members = node.members.filter((member) => member.name !== undefined || ts.isConstructorDeclaration(member));
-      const isInside = (token: Token) => members.some((member) => token.start >= member.getStart(source) && token.end <= member.end);
-      const fields = node.members.flatMap((member) => (ts.isPropertyDeclaration(member) ? (isOrdered(member.initializer, values) || member.initializer?.getText(source).includes("this") ? [member.name.getText(source)] : []) : ts.isClassStaticBlockDeclaration(member) ? ["static"] : []));
-      const unique = add(name, node, { tokens: select(node.getStart(source), node.end).filter((token) => !isInside(token)), inner: fields.length > 1 ? fields : [] });
-
-      for (const member of members) add(`${name}.${member.name?.getText(source) ?? "constructor"}`, member);
-      if (node.heritageClauses || node.modifiers?.some(ts.isDecorator) || node.members.some((member) => (ts.getCombinedModifierFlags(member) & ts.ModifierFlags.Static) !== 0)) order.push(unique);
-    } else if (ts.isFunctionDeclaration(node) || ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node) || ts.isEnumDeclaration(node)) {
-      add(node.name?.text ?? "default", node);
-    } else {
-      const tokens = select(node.getStart(source), node.end);
-
-      rest.push(...tokens);
-      order.push(`(${listParts(tokens).join(" ")})`);
     }
   }
 
-  for (const { 0: line, index } of [...file.text.matchAll(DIRECTIVE)].reverse()) rest.unshift(...select(index, index + line.length));
-
-  const [start] = /^#!.*/.exec(file.text) ?? [];
-
-  if (start) rest.unshift({ text: start, start: 0, end: start.length, isLast: true });
-
-  const symbols = drafts.map((draft) => createSymbol(file, draft, imports));
-  // A name that nothing here uses still loads its module, and it can be there for others.
-  const unused = [...imports].filter(([name]) => !symbols.some(({ words }) => words.has(name)) && !rest.some(({ text }) => text === name)).map(([name, from]) => `${name}<${from}`);
-  const loads = [...(order.length > 1 ? order : []), ...unused];
-  const own = rest.length + loads.length > 0 ? [createSymbol(file, { id: file.path, name: basename(file.path), start: rest[0]?.start ?? 0, tokens: rest, order: loads }, imports)] : [];
-
-  return { path: file.path, symbols: [...own, ...symbols], uses: listUses(all) };
+  return imports;
 };
 
-const CLOSES: Readonly<Record<string, string>> = { "}": "{", ")": "(", "]": "[" };
+const isDefaultExport = (node: ts.Node) => ts.canHaveModifiers(node) && (ts.getModifiers(node)?.some(({ kind }) => kind === ts.SyntaxKind.DefaultKeyword) ?? false);
+
+const readScript = (file: SourceFile): CodeFile => {
+  const { path, text } = file;
+  const source = ts.createSourceFile(path, text.replace(DIRECTIVE, (line) => " ".repeat(line.length)), ts.ScriptTarget.ESNext, true, /\.[jt]sx$/.test(path) ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+
+  if (hasMistake(source)) return readWhole(file, true);
+
+  const imports = listImports(source);
+  const createName = nameOnce();
+  const tokens = tokenize(text);
+  const places: (Omit<Draft, "words" | "literals"> & { /** Such as `export { default as Timer }`. */ readonly isDefaultAgain?: boolean })[] = [];
+  const passes: string[] = [];
+  const rest: [number, number][] = [...text.matchAll(DIRECTIVE)].map(({ 0: line, index }) => [index, index + line.length]);
+  const getSpan = (node: ts.Node) => [node.getStart(source), node.end] as const;
+
+  const add = (name: string, node: ts.Node, more: Partial<(typeof places)[number]> = {}) => {
+    const unique = createName(name);
+
+    places.push({ id: `${path}#${unique}`, name: unique, spans: [getSpan(node)], ...more });
+  };
+
+  for (const node of source.statements) {
+    if (ts.isImportDeclaration(node) && node.importClause) continue;
+    if (ts.isExportDeclaration(node) && node.exportClause) {
+      // Each name depends on the words around the brackets too.
+      const origin = `${node.isTypeOnly ? "type " : ""}${node.moduleSpecifier?.getText(source) ?? ""}`;
+
+      if (ts.isNamespaceExport(node.exportClause)) add(node.exportClause.name.text, node);
+      else for (const item of node.exportClause.elements) add(item.name.text, item, { origin, isDefaultAgain: item.propertyName?.text === "default" });
+    } else if (ts.isVariableStatement(node)) {
+      const { declarations } = node.declarationList;
+      const origin = text.slice(node.getStart(source), declarations[0]?.getStart(source));
+
+      for (const declaration of declarations) add(declaration.name.getText(source).replace(/\s+/g, " "), declarations.length === 1 ? node : declaration, declarations.length === 1 ? {} : { origin });
+    } else if (ts.isClassDeclaration(node)) {
+      const name = node.name?.text ?? "default";
+
+      add(name, node, { isDefault: isDefaultExport(node) });
+      for (const member of node.members) if (member.name || ts.isConstructorDeclaration(member)) add(`${name}.${member.name?.getText(source) ?? "constructor"}`, member);
+    } else if (ts.isFunctionDeclaration(node) || ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node) || ts.isEnumDeclaration(node)) {
+      add(node.name?.text ?? "default", node, { isDefault: isDefaultExport(node) });
+    } else {
+      if (ts.isExportDeclaration(node) && node.moduleSpecifier) passes.push(getStem((node.moduleSpecifier as ts.StringLiteral).text));
+      rest.push([...getSpan(node)]);
+    }
+  }
+
+  if (rest.length > 0) places.unshift({ id: path, name: "", spans: rest });
+
+  const drafts = places.map((draft): Draft => {
+    const isInside = ({ start, end }: Token, spans: Draft["spans"]) => spans.some(([from, to]) => start >= from && end <= to);
+    const own = draft.spans.flatMap(([from, to]) => tokens.slice(findFirst(tokens, from), findFirst(tokens, to)));
+    const [[from, to] = [0, 0]] = draft.spans;
+    const inner = places.filter((other) => other !== draft && draft.id.includes("#") && other.spans.every(([start, end]) => start >= from && end <= to));
+    const { words, literals } = readWords(own.filter((token) => !inner.some(({ spans }) => isInside(token, spans))));
+    const used = [...words].sort().flatMap((word) => imports.get(word) ?? []);
+
+    // `import { limit as max }` uses `limit`, and the code says only `max`.
+    for (const { name } of used) words.add(name);
+    if (draft.isDefaultAgain) words.add(DEFAULT_IMPORT);
+
+    return { ...draft, words, literals, origin: [draft.origin ?? "", ...used.map(({ from: place }) => place)].join("\0") };
+  });
+
+  return { path, uses: listUses(tokens), passes, ...splitFile(file, drafts, listLayout(text, listPieces(source))) };
+};
+
+/** Lists the pieces of a script. The end of a statement is a new line, because the code does not always have a sign there. */
+const listPieces = (source: ts.SourceFile): readonly Piece[] => {
+  const pieces: Piece[] = [];
+  const ends = new Set<number>();
+  const last = new Set<ts.Node>();
+
+  const visit = (node: ts.Node) => {
+    if (node.kind >= ts.SyntaxKind.FirstJSDocNode && node.kind <= ts.SyntaxKind.LastJSDocNode) return;
+
+    const children = node.getChildren(source);
+    const comma = node.kind === ts.SyntaxKind.SyntaxList ? children.at(-1) : undefined;
+
+    if (comma?.kind === ts.SyntaxKind.CommaToken && !/\.jsonc?$/.test(source.fileName)) last.add(comma);
+    if (children.length > 0) {
+      children.forEach(visit);
+      if (ts.isStatement(node) || ts.isClassElement(node) || ts.isTypeElement(node)) ends.add(node.end);
+
+      return;
+    }
+
+    // The space in the text of JSX is a part of the text.
+    const start = node.kind === ts.SyntaxKind.JsxText ? node.pos : node.getStart(source);
+
+    if (node.end > start) pieces.push({ start, end: node.end, before: pieces.length === 0 ? "" : ends.has(pieces.at(-1)?.end ?? 0) ? "\n" : " ", isDropped: last.has(node) });
+  };
+
+  visit(source);
+
+  return pieces;
+};
+
+const CLOSES: ReadonlyMap<string, string> = new Map([["}", "{"], [")", "("], ["]", "["]]);
 
 const hasPairs = (tokens: readonly Token[]) => {
   const open: string[] = [];
@@ -197,111 +269,232 @@ const hasPairs = (tokens: readonly Token[]) => {
   return tokens.every(({ text }) => {
     if (/^[{([]$/.test(text)) open.push(text);
 
-    return !CLOSES[text] || open.pop() === CLOSES[text];
+    return !CLOSES.has(text) || open.pop() === CLOSES.get(text);
   }) && open.length === 0;
 };
 
 const readQml = (file: SourceFile): CodeFile => {
-  if (!hasPairs(tokenize(file.text))) return createFile(file, [readWhole(file, true)], true);
+  const { path, text } = file;
+  const { header, root, tokens, isRight } = parseQml(text);
 
-  const { header, root } = parseQml(file.text);
-  const type = basename(file.path, ".qml");
+  if (!hasPairs(tokens) || !root || !isRight) return readWhole(file, true);
+
+  const type = basename(path, ".qml");
   const createName = nameOnce();
-  /** Qt draws the items in this order. */
-  const listOrder = ({ members }: QmlObject) => {
-    const names = members.filter(({ kind }) => kind === "object").map(({ name }) => name);
 
-    return names.length > 1 ? names : [];
-  };
-
-  const read = (object: QmlObject, place: string): readonly CodeSymbol[] =>
+  const read = (object: QmlObject, place: string): readonly Draft[] =>
     object.members.flatMap((member) => {
       const name = createName(`${place}${member.name}`);
-      const isDeclared = member.kind === "property" || member.kind === "signal" || member.kind === "method" || (member.child?.members.some((other) => other.kind === "binding" && other.name === "id") ?? false);
-      const own = { ...createSymbol(file, { id: `${file.path}#${name}`, name: `${type}.${name}`, start: member.start, tokens: member.tokens, order: member.child ? listOrder(member.child) : [] }), isDeclared };
+      const isDeclared = member.kind === "property" || member.kind === "signal" || member.kind === "method" || (member.child ? member.child.id !== null : false);
+      const own = { id: `${path}#${name}`, name: `${type}.${name}`, spans: [[member.start, member.end] as const], ...readWords(member.tokens), isDeclared };
 
       return member.child ? [own, ...read(member.child, `${name}.`)] : [own];
     });
 
+  const { rest, symbols } = splitFile(file, read(root, ""), listLayout(text, tokens.map(({ start, end }, index) => ({ start, end, before: index === 0 ? "" : tokens[index - 1]?.isLast ? "\n" : " " }))));
+
+  // The root object is the file itself, so what is left of it is a part and no rest.
   return {
-    ...{ path: file.path, uses: listUses(tokenize(file.text)) },
-    symbols: [createSymbol(file, { id: file.path, name: type, start: 0, tokens: header, order: root ? listOrder(root) : [] }), ...(root ? read(root, "") : [])],
+    ...{ path, uses: listUses(tokens), rest: "" },
+    symbols: [{ id: path, file: path, name: type, line: 1, lastLine: countLine(text, text.length), hash: rest, ...readWords(header), isCode: true, isDeclared: true }, ...symbols],
   };
 };
 
-const createFile = ({ path }: SourceFile, symbols: readonly CodeSymbol[], isOpaque = false): CodeFile => ({ path, symbols, uses: new Set(), isOpaque });
+const readWhole = ({ path, text }: SourceFile, isCode: boolean, problem?: string): CodeFile => {
+  if (text.trim() === "") return { path, symbols: [], rest: createHashOf(text), uses: NO_WORDS };
 
-const readWhole = (file: SourceFile, isCode: boolean): CodeSymbol => {
-  const text = file.text.replaceAll("\r\n", "\n").replace(/[ \t]+$/gm, "").trim();
-
-  return {
-    ...{ id: file.path, file: file.path, name: basename(file.path), line: 1, lastLine: countLine(text, text.length), hash: createHashOf(text), isCode, isDeclared: false },
+  const symbol: CodeSymbol = {
+    ...{ id: path, file: path, name: basename(path), line: 1, lastLine: countLine(text, text.length), hash: createHashOf(text), isCode, isDeclared: false },
     words: new Set([...text.matchAll(WORD)].map(([word]) => word)),
     literals: new Set([...text.matchAll(/"([^"\n]*)"|'([^'\n]*)'/g)].map(([, a, b]) => a ?? b ?? "")),
   };
+
+  return { path, symbols: [symbol], rest: "", uses: NO_WORDS, isOpaque: true, ...(problem ? { problem } : {}) };
 };
 
-const listTexts = (value: unknown): readonly string[] =>
-  typeof value === "object" && value !== null ? Object.entries(value).flatMap(([key, item]) => [key, ...listTexts(item)]) : [String(value)];
-
-const parseData = ({ path, text }: SourceFile): unknown => {
-  try {
-    if (/\.jsonc?$/.test(path)) return ts.parseConfigFileTextToJson(path, text).config;
-    if (/\.ya?ml$/.test(path)) return Bun.YAML.parse(text);
-    if (path.endsWith(".toml")) return Bun.TOML.parse(text);
-  } catch {
-    return null;
-  }
-
-  return null;
-};
-
-/** A dot in a key does not mean a key inside another one. */
-/** The name of a key in a path such as `scripts."test:qml"`. */
+/** The name of a key in a path such as `scripts."test:qml"`. A dot in a key does not mean a key inside another one. */
 export const quoteKey = (key: string) => (/^[\w$-]+$/.test(key) ? key : JSON.stringify(key));
 
-/** The line of a key, or of a key inside it. It is only for the reader, so the first text that fits is enough. */
-const findKeyLine = (text: string, keys: readonly string[]) => {
-  let position = 0;
+type Setting = { readonly keys: readonly string[]; readonly spans: readonly (readonly [number, number])[]; readonly literals: ReadonlySet<string> };
 
-  for (const key of keys) {
-    const found = new RegExp(`(?<=(?:^|[{,[.])[ \\t]*)["']?${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}["']?(?=\\s*[\\]:=.])`, "m").exec(text.slice(position));
+/** Each release changes the version, and the check of the versions compares it with the pages. */
+const isVersion = (path: string, name: string) => (path === "package.json" && name === "version") || (path === "pyproject.toml" && name === "project.version");
 
-    if (!found) break;
-    position += found.index;
-  }
+const createDataFile = (file: SourceFile, settings: readonly Setting[], layout: readonly Edit[]): CodeFile => {
+  const createName = nameOnce();
+  const drafts = settings.map(({ keys, spans, literals }): Draft => {
+    const name = createName(keys.map(quoteKey).join("."));
 
-  return countLine(text, position);
+    return { id: `${file.path}#${name}`, name, spans, literals: isVersion(file.path, name) ? NO_WORDS : literals, isCode: false, isDeclared: false };
+  });
+  const { rest, symbols } = splitFile(file, drafts, layout);
+
+  return { path: file.path, uses: NO_WORDS, rest, symbols: symbols.map((symbol) => (isVersion(file.path, symbol.name) ? { ...symbol, hash: "" } : symbol)) };
+};
+
+const readJson = (file: SourceFile): CodeFile => {
+  const source = ts.parseJsonText(file.path, file.text);
+  const root = source.statements[0]?.expression;
+
+  if (hasMistake(source) || !root || !ts.isObjectLiteralExpression(root)) return readWhole(file, false);
+
+  const list = (object: ts.ObjectLiteralExpression, outer: readonly string[]): readonly Setting[] =>
+    object.properties.flatMap((node): readonly Setting[] => {
+      const keys = [...outer, (node.name as ts.StringLiteral).text];
+
+      if (outer.length === 0 && ts.isPropertyAssignment(node) && ts.isObjectLiteralExpression(node.initializer) && node.initializer.properties.length > 0) return list(node.initializer, keys);
+
+      const literals = new Set<string>();
+      const visit = (child: ts.Node) => {
+        if (ts.isLiteralExpression(child)) literals.add(child.text);
+        ts.forEachChild(child, visit);
+      };
+
+      if (ts.isPropertyAssignment(node)) visit(node.initializer);
+
+      return [{ keys, spans: [[node.getStart(source), node.end]], literals }];
+    });
+
+  return createDataFile(file, list(root, []), listLayout(file.text, listPieces(source)));
 };
 
 const isGroup = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
-const readData = (file: SourceFile): CodeFile => {
-  const data = parseData(file);
+const listTexts = (value: unknown): readonly string[] =>
+  typeof value === "object" && value !== null ? Object.entries(value).flatMap(([key, item]) => [key, ...listTexts(item)]) : [String(value)];
 
-  if (!isGroup(data)) return createFile(file, [readWhole(file, false)], true);
+const KEY = /^(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|([^\s#'"&*!|>%@`{}[\],:=-][^#'"{}[\],:=]*))\s*/;
 
-  const values = Object.entries(data).flatMap(([key, value]): (readonly [readonly string[], unknown])[] =>
-    isGroup(value) && Object.keys(value).length > 0 ? Object.entries(value).map(([name, item]) => [[key, name], item]) : [[[key], value]],
-  );
+/** The keys at the start of a line of YAML or TOML, such as `a."b.c"` in TOML. */
+const readKeys = (line: string, sign: ":" | "="): { readonly keys: readonly string[]; readonly after: string } | null => {
+  const keys: string[] = [];
+  let left = line;
 
-  return createFile(
-    file,
-    values.map(([keys, value]) => {
-      const name = keys.map(quoteKey).join(".");
-      // Each release changes it, and the check of the versions compares it with the pages.
-      const isVersion = (file.path === "package.json" && name === "version") || (file.path === "pyproject.toml" && name === "project.version");
+  for (;;) {
+    const [found, double, single, bare = ""] = KEY.exec(left)?.map((part) => part?.trimEnd()) ?? [];
 
-      return {
-        ...{ id: `${file.path}#${name}`, file: file.path, name, line: findKeyLine(file.text, keys), lastLine: findKeyLine(file.text, keys), hash: createHashOf(isVersion ? "" : (JSON.stringify(value) ?? "")), isCode: false, isDeclared: false },
-        ...{ words: new Set<string>(), literals: new Set(isVersion ? [] : listTexts(value)) },
-      };
-    }),
-  );
+    if (found === undefined) return null;
+    left = left.slice(found.length).trimStart();
+    keys.push(...(double === undefined && single === undefined ? (sign === "=" ? bare.split(".").map((part) => part.trim()).filter((part) => part !== "") : [bare]) : [double ?? single ?? ""]));
+    if (sign === "=" && /^\.?["'\w]/.test(left)) left = left.replace(/^\./, "");
+    else break;
+  }
+
+  return left.startsWith(sign) && (sign === "=" || /^:(?:\s|$)/.test(left)) ? { keys, after: left.slice(1).replace(/^\s*#.*$/, "").trim() } : null;
 };
 
-type PythonFile = { readonly uses: readonly string[]; readonly symbols: readonly PythonSymbol[] };
-type PythonSymbol = { readonly name: string; readonly line: number; readonly lastLine: number; readonly text: string; readonly words: readonly string[]; readonly literals: readonly string[] };
+type Line = { readonly text: string; readonly start: number; readonly end: number };
+
+const listLines = (text: string): readonly Line[] => {
+  let start = 0;
+
+  return text.split("\n").map((line) => {
+    const own = { text: line, start, end: start + line.length };
+
+    start = own.end + 1;
+
+    return own;
+  });
+};
+
+const isBlank = ({ text }: Line) => /^\s*(?:#.*)?$/.test(text);
+
+/** The lines of each setting. A reader of the whole format compares its keys with these later, so this only needs to be right for usual files. */
+const findYamlKeys = (lines: readonly Line[]) => {
+  const found: { keys: readonly string[]; line: number }[] = [];
+  let outer: string | null = null;
+  let indent = 0;
+
+  for (const [line, { text }] of lines.entries()) {
+    if (isBlank(lines[line] as Line)) continue;
+
+    const space = text.length - text.trimStart().length;
+    const key = readKeys(text.slice(space), ":");
+
+    if (space === 0) {
+      const next = lines.slice(line + 1).find((other) => !isBlank(other))?.text ?? "";
+
+      indent = next.length - next.trimStart().length;
+      outer = key && key.after === "" && indent > 0 && readKeys(next.trimStart(), ":") ? (key.keys[0] ?? "") : null;
+      found.push({ keys: key && outer === null ? key.keys : [], line });
+    } else if (outer !== null && space === indent && key) found.push({ keys: [outer, ...key.keys], line });
+  }
+
+  return found;
+};
+
+const findTomlKeys = (lines: readonly Line[]) => {
+  const found: { keys: readonly string[]; line: number }[] = [];
+  let table: readonly string[] = [];
+
+  for (const [line, { text }] of lines.entries()) {
+    const [, header] = /^\s*\[\[?([^[\]]+)\]\]?\s*(?:#.*)?$/.exec(text) ?? [];
+
+    if (header !== undefined) {
+      table = readKeys(`${header.trim()}=`, "=")?.keys ?? [];
+      found.push({ keys: table.length > 1 || text.trimStart().startsWith("[[") ? table.slice(0, 2) : [], line });
+      continue;
+    }
+
+    const key = readKeys(text, "=");
+
+    if (key) found.push({ keys: [...table, ...key.keys].slice(0, 2), line });
+  }
+
+  return found;
+};
+
+const readLines = (file: SourceFile, parse: (text: string) => unknown, findKeys: (lines: readonly Line[]) => readonly { readonly keys: readonly string[]; readonly line: number }[]): CodeFile => {
+  const read = (text: string) => {
+    try {
+      const data = parse(text);
+
+      // A YAML file can hold itself, and then it has no such text.
+      return { data, form: JSON.stringify(data) };
+    } catch {
+      return { data: null, form: "" };
+    }
+  };
+  const { data, form } = read(file.text);
+
+  if (!isGroup(data)) return readWhole(file, false);
+
+  const lines = listLines(file.text);
+  const comments = lines.flatMap(({ text, start, end }): readonly Edit[] => {
+    if (/^\s*#/.test(text)) return [{ start, end: end + 1, text: "" }];
+
+    const place = /\s+#[^"']*$/.exec(text)?.index;
+
+    return place === undefined ? [] : [{ start: start + place, end, text: "" }];
+  });
+  // A text of many lines can have a line that only looks like a comment.
+  const layout = read(rewrite(file.text, 0, file.text.length, comments)).form === form ? comments : [];
+  const spans = new Map<string, { keys: readonly string[]; spans: [number, number][] }>();
+  const starts = findKeys(lines);
+
+  for (const [index, { keys, line }] of starts.entries()) {
+    if (keys.length === 0) continue;
+
+    let last = (starts[index + 1]?.line ?? lines.length) - 1;
+
+    while (last > line && isBlank(lines[last] as Line)) last--;
+
+    const name = JSON.stringify(keys);
+    const own = spans.get(name) ?? { keys, spans: [] };
+
+    own.spans.push([(lines[line] as Line).start, (lines[last] as Line).end]);
+    spans.set(name, own);
+  }
+
+  const values = new Map(Object.entries(data).flatMap(([key, value]) => (isGroup(value) && Object.keys(value).length > 0 ? Object.entries(value).map(([name, item]) => [JSON.stringify([key, name]), item] as const) : [[JSON.stringify([key]), value] as const])));
+
+  if (values.size !== spans.size || [...values.keys()].some((name) => !spans.has(name))) return readWhole(file, false);
+
+  return createDataFile(file, [...spans].map(([name, own]) => ({ ...own, literals: new Set(listTexts(values.get(name))) })), layout);
+};
+
+type PythonDraft = { readonly name: string; readonly spans: readonly (readonly [number, number])[]; readonly origin: string; readonly words: readonly string[]; readonly literals: readonly string[] };
+type PythonFile = { readonly uses: readonly string[]; readonly drafts: readonly PythonDraft[]; readonly layout: readonly (readonly [number, number, string])[] };
 
 export const findPython = () => {
   const names = [process.env.WIKI_CHECK_PYTHON, "python3", "python"].filter((name) => name !== undefined && name !== "");
@@ -312,7 +505,7 @@ export const findPython = () => {
   return python;
 };
 
-/** Reads the files in one process, because the eval reads thousands of them. */
+/** Reads the files in one process, because the eval reads many of them. */
 const readPython = (files: readonly SourceFile[]): readonly CodeFile[] => {
   if (files.length === 0) return [];
 
@@ -323,30 +516,36 @@ const readPython = (files: readonly SourceFile[]): readonly CodeFile[] => {
 
   if (!success) throw new Error(`The Python files cannot be read:\n${stderr}`);
 
-  return (JSON.parse(stdout.toString()) as readonly (PythonFile | null)[]).map((answer, index) => {
+  return (JSON.parse(stdout.toString()) as readonly (PythonFile | string)[]).map((answer, index) => {
     const file = files[index] as SourceFile;
 
-    if (!answer) return createFile(file, [readWhole(file, true)], true);
+    // Another version of Python can know the file, so its parts would not be the same everywhere.
+    if (typeof answer === "string") return readWhole(file, true, answer);
 
-    return {
-      ...{ path: file.path, uses: new Set(answer.uses) },
-      symbols: answer.symbols.map(({ name, line, lastLine, text, words, literals }) => ({
-        ...{ id: name ? `${file.path}#${name}` : file.path, file: file.path, name: name || basename(file.path), line, lastLine, hash: createHashOf(text), isCode: true, isDeclared: true },
-        ...{ words: new Set(words), literals: new Set(literals) },
-      })),
-    };
+    const drafts = answer.drafts.map(({ name, words, literals, ...draft }) => ({ ...draft, name, id: name ? `${file.path}#${name}` : file.path, words: new Set(words), literals: new Set(literals) }));
+
+    return { path: file.path, uses: new Set(answer.uses), ...splitFile(file, drafts, answer.layout.map(([start, end, text]) => ({ start, end, text }))) };
   });
 };
 
 const readFile = (file: SourceFile): CodeFile => {
-  if (IGNORED.test(file.path)) return createFile(file, []);
-  if (/\.[cm]?[jt]sx?$/.test(file.path)) return readScript(file);
-  if (extname(file.path) === ".qml") return readQml(file);
+  const { path } = file;
 
-  return DATA.test(file.path) ? readData(file) : createFile(file, [readWhole(file, true)], true);
+  if (IGNORED.some((pattern) => pattern.match(path))) return { path, symbols: [], rest: null, uses: NO_WORDS };
+  // The settings of the check are no part of the project, and someone still reads a change of them.
+  if (path === "wiki.json") return { path, symbols: [], rest: createHashOf(file.text), uses: NO_WORDS };
+  if (/\.[cm]?[jt]sx?$/.test(path)) return readScript(file);
+  if (extname(path) === ".qml") return readQml(file);
+  if (/\.jsonc?$/.test(path)) return readJson(file);
+  if (/\.ya?ml$/.test(path)) return readLines(file, Bun.YAML.parse, findYamlKeys);
+  if (path.endsWith(".toml")) return readLines(file, Bun.TOML.parse, findTomlKeys);
+
+  return readWhole(file, !DATA.test(path));
 };
 
-export const readCode = (files: readonly SourceFile[]): readonly CodeFile[] => {
+export const readCode = (sources: readonly SourceFile[]): readonly CodeFile[] => {
+  // Git can give the same file other line ends on another computer.
+  const files = sources.map(({ path, text }) => ({ path, text: text.replaceAll("\r\n", "\n") }));
   const python = readPython(files.filter(({ path }) => path.endsWith(".py")));
   let next = 0;
 

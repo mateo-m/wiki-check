@@ -1,7 +1,7 @@
 import { type Api, readApi } from "./api.js";
 import { checkFiles, checkLinks, checkVersions, updatePages } from "./compare.js";
 import { createEntries, listChanges, readLock } from "./lock.js";
-import { type Project, readProject } from "./project.js";
+import { type Project, matchPath, readProject } from "./project.js";
 import { type CodeFile, readCode } from "./symbols.js";
 import { type Ties, tieSections } from "./ties.js";
 
@@ -15,8 +15,15 @@ export const load = (root: string, wikiFolder: string): Loaded => {
   return { project, code, api, ties: tieSections(project, code, api) };
 };
 
-/** Lists the mistakes that nobody can accept. */
-export const listProblems = ({ project, api, ties }: Loaded) => [...updatePages(project, api).problems, ...ties.problems, ...checkLinks(project), ...checkVersions(project), ...checkFiles(project)];
+const listUnread = ({ project: { config }, code }: Loaded) =>
+  code.flatMap(({ path, problem }) => (problem && !config.ignore?.some((pattern) => matchPath(path, pattern)) ? [`${path}: ${problem}`] : []));
 
-/** Lists the sections that someone must read. */
-export const listPending = ({ project, ties }: Loaded) => listChanges(readLock(project.root).sections, createEntries(project, ties), ties.symbols);
+/** Lists the mistakes that nobody can accept. */
+export const listProblems = (loaded: Loaded) => {
+  const { project, api, ties } = loaded;
+
+  return [...listUnread(loaded), ...updatePages(project, api).problems, ...ties.problems, ...checkLinks(project), ...checkVersions(project), ...checkFiles(project)];
+};
+
+/** Lists the sections and files that someone must read. */
+export const listPending = ({ project, code, ties }: Loaded) => listChanges(readLock(project.root), createEntries(project, code, ties), ties.symbols);

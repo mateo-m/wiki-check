@@ -15,10 +15,12 @@ bunx wiki-check check
 ```
 
 ```text
-1 section to read again. See what changed with `git diff 54986e6`. Correct each one that is wrong, then run `wiki-check accept` with its name.
+1 section to read again. See what changed with `git diff 54986e6`. Correct each page that is wrong, then run `wiki-check accept` with these names.
 
-- Options#travel
-    Travel.duration changed (qml/Travel.qml:12)
+- Your-own-movements#legs
+    aim changed (qml/motion.js:117)
+
+1 other section about code that uses these parts: Options#travel
 ```
 
 ## Documentation

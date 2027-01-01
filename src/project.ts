@@ -22,6 +22,9 @@ export type Project = {
 const LAYOUT_PAGES = ["_Sidebar", "_Footer", "_Header"];
 const TEXT_LIMIT = 2_000_000;
 
+/** The start of the names of the files and folders that exist only for a moment. */
+export const TEMPORARY_FOLDER = ".wiki-check-";
+
 export const isLayoutPage = (name: string) => LAYOUT_PAGES.includes(name);
 
 const readGit = (folder: string, ...args: string[]) => {
@@ -32,7 +35,7 @@ const readGit = (folder: string, ...args: string[]) => {
   return stdout.toString();
 };
 
-export const hasCommit = (folder: string, commit: string) => Bun.spawnSync(["git", "-C", folder, "cat-file", "-e", `${commit}^{commit}`]).success;
+export const hasCommonStart = (folder: string, commit: string) => Bun.spawnSync(["git", "-C", folder, "merge-base", "HEAD", commit]).success;
 
 /** The commit that changed a file last, or nothing in a repository without one. */
 export const findLastCommit = (folder: string, path: string) => Bun.spawnSync(["git", "-C", folder, "log", "-1", "--format=%h", "--", path]).stdout.toString().trim();
@@ -81,6 +84,8 @@ const readPages = (root: string, wikiFolder: string, wikiFiles: readonly string[
     const name = (path.split("/").at(-1) ?? path).replace(PAGE, "");
     const other = pages.find((page) => page.name.toLowerCase() === name.toLowerCase());
 
+    // The names of the sections have this sign, and no link can reach such a page.
+    if (name.includes("#")) throw new Error(`The wiki has ${path}, and the name of a page cannot have a #`);
     // GitHub finds a page by its name, also in a folder.
     if (other) throw new Error(`The wiki has ${path}, and ${other.name === "README" ? "README is the name of the project's own page" : `${other.name} is already the name of ${other.file}`}. Give the page another name.`);
     pages.push(readPage(name, readFileSync(join(wikiFolder, path), "utf8"), join(wikiFolder, path)));
@@ -98,8 +103,8 @@ export const readProject = (root: string, wikiFolder: string): Project => {
   const wikiFiles = readdirSync(wikiFolder, { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile())
     .map((entry) => join(entry.parentPath, entry.name).slice(wikiFolder.length + 1).replaceAll("\\", "/"))
-    .filter((path) => !/^\.git(?:$|\/)/.test(path));
-  const paths = listFiles(root, "--cached", "--others", "--exclude-standard");
+    .filter((path) => !/^\.git(?:$|\/)/.test(path) && !path.startsWith(TEMPORARY_FOLDER));
+  const paths = listFiles(root, "--cached", "--others", "--exclude-standard").filter((path) => !path.startsWith(TEMPORARY_FOLDER));
 
   return {
     ...{ root, wikiFolder, config: readConfig(readFileSync(join(root, "wiki.json"), "utf8")), repository },

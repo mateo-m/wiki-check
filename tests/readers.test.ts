@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -7,10 +7,11 @@ import type { Entry } from "../src/api.js";
 import { evaluateExamples } from "../src/evaluate.js";
 import { load } from "../src/load.js";
 import { matchPart, runGit } from "../src/project.js";
-import { readCode } from "../src/symbols.js";
+import { type CodeFile, readCode } from "../src/symbols.js";
 import { findCallProblem, readCall, splitCommands } from "../src/usage.js";
 
-const hashesOf = (path: string, text: string) => Object.fromEntries((readCode([{ path, text }])[0]?.symbols ?? []).map(({ id, hash }) => [id, hash]));
+const toHashes = (file?: CodeFile) => [file?.rest, ...(file?.symbols.map(({ id, hash }) => [id, hash]) ?? [])];
+const hashesOf = (path: string, text: string) => readCode([{ path, text }]).map(toHashes);
 
 describe("the hash of a file", () => {
   test.each<[string, string, string, string]>([
@@ -26,6 +27,26 @@ describe("the hash of a file", () => {
     ["the tags of a release", ".github/workflows/release.yml", 'on:\n  push:\n    tags: ["v*"]\n', 'on:\n  push:\n    tags: ["build-*"]\n'],
     ["a file with a mistake", "a.ts", "const a = 1; }", "const a = 2; }"],
     ["a QML file with a mistake", "A.qml", "Item { width: 1", "Item { width: 2"],
+    ["the order of two functions", "a.ts", "const a = () => 1;\nconst b = () => 2;", "const b = () => 2;\nconst a = () => 1;"],
+    ["the order of two imports", "a.ts", 'import { a } from "a";\nimport { b } from "b";\na(b);', 'import { b } from "b";\nimport { a } from "a";\na(b);'],
+    ["an empty place in a list", "a.ts", "const a = [1,,];", "const a = [1,];"],
+    ["a line break before ++", "a.ts", "const f = () => { a\n++b };", "const f = () => { a++\nb };"],
+    ["a space in ++", "a.ts", "const f = () => { a + +b };", "const f = () => { a ++b };"],
+    ["the space in JSX", "a.tsx", "const a = <div>Save now</div>;", "const a = <div> Save  now </div>;"],
+    ["the space in a template", "a.ts", "const a = `x  y`;", "const a = `x y`;"],
+    ["the order of two fields of a class", "a.ts", "class A { a = 1; b = this.a; }", "class A { b = this.a; a = 1; }"],
+    ["the end of a block in Python", "a.py", "if a:\n  b\nc\n", "if a:\n  b\n  c\n"],
+    ["the order of two modules in Python", "a.py", "import alpha, beta\nalpha\nbeta\n", "import beta, alpha\nalpha\nbeta\n"],
+    ["the order of two lines in Python", "a.py", 'mode = "safe"\nselected = mode\nmode = "fast"\n', 'mode = "safe"\nmode = "fast"\nselected = mode\n'],
+    ["a line break in QML", "A.qml", "Item { a: x\n + y }", "Item { a: x + y }"],
+    ["a large number", "a.json", '{"a":9007199254740992}', '{"a":9007199254740993}'],
+    ["a comma that JSON does not allow", "a.json", '{"a":1}', '{"a":1,}'],
+    ["the key __proto__", "a.json", '{"a":1}', '{"a":1,"__proto__":{"b":1}}'],
+    ["another form of a number", "a.yml", "a: 1\n", "a: 1.0\n"],
+    ["a text in YAML that looks like a comment", "a.yml", "a: |\n  # x\n  b\n", "a: |\n  b\n"],
+    ["the space in a text file", "a.txt", "OK\n", " OK \n"],
+    ["the settings of the check", "wiki.json", "{}", '{"ignore":[]}'],
+    ["a module that only loads", "a.ts", "", 'import {} from "./b.js";'],
   ])("changes with %s", (_name, path, before, after) => {
     expect(hashesOf(path, after)).not.toEqual(hashesOf(path, before));
   });
@@ -33,12 +54,38 @@ describe("the hash of a file", () => {
   test.each<[string, string, string, string]>([
     ["other line ends", "a.ts", "const a = () => {\n  b();\n};\n", "const a = () => {\r\n  b();\r\n};\r\n"],
     ["a trailing comma", "a.ts", "call(a, b);", "call(\n  a,\n  b,\n);"],
-    ["the order of two functions", "a.ts", "const a = () => 1;\nconst b = () => 2;", "const b = () => 2;\nconst a = () => 1;"],
+    ["spaces", "a.ts", "const a=f(1,2)+`${ b+c }`", "const a = f(1, 2) + `${b + c}`"],
+    ["empty lines", "a.ts", "class A { a\n b = 1 }", "class A {\n  a\n\n  b = 1\n}"],
+    ["spaces in QML", "A.qml", "Item { a: 1+2; b: 3 }", "Item { a: 1 + 2; b:3 }"],
+    ["spaces in JSON", "a.json", '{"a":1,"b":[1, 2]}', '{\n  "a": 1,\n  "b": [1,2]\n}'],
+    ["a comment in JSON", "a.jsonc", '{"a":1} // one', '{"a":1}'],
+    ["spaces and comments in Python", "a.py", "a = f(1,2)\n\n# one\nb = (1, \\\n  2)\n", "a=f( 1, 2 )  # é 😀\nb = (1,\n  # two\n  2)\n"],
     ["the version of the package", "package.json", '{"name":"a","version":"1.0.0"}', '{"name":"a","version":"1.0.1"}'],
     ["a comment in YAML", "a.yml", "a: 1 # one\n", "a: 1\n"],
   ])("stays with %s", (_name, path, before, after) => {
     expect(hashesOf(path, after)).toEqual(hashesOf(path, before));
   });
+
+  // No list of cases reaches what its author did not think of, so this one changes the files of this project at random places.
+  test.each(["**/*.ts", "**/*.py", "**/*.{json,yml}"])("changes with any letter in %s", (pattern) => {
+    const root = join(import.meta.dir, "..");
+    const files = [...new Bun.Glob(pattern).scanSync({ cwd: root, dot: true })].filter((path) => !/node_modules|dist|\.wiki|lock\.json/.test(path)).map((path) => ({ path: path.replaceAll("\\", "/"), text: readFileSync(join(root, path), "utf8").replaceAll("\r\n", "\n") }));
+    let place = 1;
+
+    const edits = Array.from({ length: 600 }, () => {
+      place = (place * 48_271) % 2_147_483_647;
+
+      const { path, text } = files[place % files.length] as { path: string; text: string };
+      const at = place % text.length;
+
+      return { path, text, at, line: text.split("\n")[text.slice(0, at).split("\n").length - 1] ?? "", after: `${text.slice(0, at)}${text[at] === "q" ? "z" : "q"}${text.slice(at + 1)}` };
+    }).filter(({ text, at, line }) => /\S/.test(text[at] ?? "") && !/\/\/|\/\*|^\s*\*|#|"version"/.test(line));
+    const before = readCode(edits);
+    const after = readCode(edits.map(({ path, after: text }) => ({ path, text })));
+
+    expect(edits.length).toBeGreaterThan(300);
+    expect(edits.filter((_, index) => JSON.stringify(toHashes(before[index])) === JSON.stringify(toHashes(after[index]))).map(({ path, line }) => `${path}: ${line}`)).toEqual([]);
+  }, 30_000);
 
   test("a file that nothing can read is one part", () => {
     expect(readCode([{ path: "a.ts", text: "const a = (;" }])[0]).toMatchObject({ isOpaque: true, symbols: [{ id: "a.ts" }] });
@@ -125,8 +172,6 @@ describe("a project", () => {
   });
 
   test("the eval of the examples counts each one that has a name to break", async () => {
-    const { project, api } = read();
-
-    expect(await evaluateExamples(project, api)).toEqual({ damaged: 4, unnoticed: [] });
+    expect(await evaluateExamples(read())).toEqual({ made: 4, unnoticed: [] });
   });
 });

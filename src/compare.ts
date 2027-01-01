@@ -1,5 +1,4 @@
-import { existsSync } from "node:fs";
-import { join, posix } from "node:path";
+import { posix } from "node:path";
 import type { Tokens } from "marked";
 
 import { type Api, type Entry, type Member } from "./api.js";
@@ -20,22 +19,42 @@ const readColumn = (title: string, index: number): Column => {
 };
 
 /** The titles that say which kind of member the rows have. */
-const KIND_TITLES: Readonly<Record<string, Member["kind"]>> = { property: "property", method: "method", function: "method", signal: "signal", event: "signal", enum: "enum" };
+const KIND_TITLES: ReadonlyMap<string, Member["kind"]> = new Map([["property", "property"], ["method", "method"], ["function", "method"], ["signal", "signal"], ["event", "signal"], ["enum", "enum"]]);
 
 const createRow = (cells: readonly string[]) => `|${cells.map((cell) => (cell === "" ? " " : ` ${cell} `)).join("|")}|`;
 
 /** The name in the first cell of a row, such as `send` for `` `send(x, y)` ``. */
 const readRowName = (cell: string) => /^`?([\w$.-]+)/.exec(cell)?.[1] ?? cell;
 
-const findMember = ({ members }: Entry, cell: string): Member | undefined => members.find(({ label }) => cell === `\`${label}\``) ?? members.find(({ name }) => name === readRowName(cell));
+/** The member of each row. Two constructors have the same name, so a row with the whole text of one takes it first. */
+const matchRows = ({ members }: Entry, token: Tokens.Table | null): ReadonlyMap<Tokens.TableCell[], Member> => {
+  const rows = token?.rows ?? [];
+  const found = new Map<Tokens.TableCell[], Member>();
+  const taken = new Set<Member>();
+
+  const match = (fits: (member: Member, cell: string) => boolean) => {
+    for (const row of rows) {
+      const member = found.has(row) ? undefined : members.find((other) => !taken.has(other) && fits(other, row[0]?.text ?? ""));
+
+      if (!member) continue;
+      found.set(row, member);
+      taken.add(member);
+    }
+  };
+
+  match(({ label }, cell) => cell === `\`${label}\``);
+  match(({ name }, cell) => name === readRowName(cell));
+
+  return found;
+};
 
 const createCell = (member: Member, column: Column, old: string) => (column === "name" ? `\`${member.label}\`` : column === "type" ? member.type : column === "default" ? member.default : old);
 
 /** Writes the table again with the names, types and defaults of the code. The other columns stay. */
 const updateTable = (entry: Entry, token: Tokens.Table | null, missing: readonly Member[], isInherited: (name: string) => boolean): Update => {
   const problems: string[] = [];
-  const shown = token ? token.rows.flatMap(([cell]) => findMember(entry, cell?.text ?? "") ?? []) : [];
-  const listed = [...shown, ...missing];
+  const matches = matchRows(entry, token);
+  const listed = [...matches.values(), ...missing];
   const titles = token?.header.map(({ text }) => text) ?? ["Name", ...(listed.some(({ type }) => type) ? ["Type"] : []), ...(listed.some((member) => member.default) ? ["Default"] : []), "Description"];
   const columns = titles.map(readColumn);
 
@@ -54,7 +73,7 @@ const updateTable = (entry: Entry, token: Tokens.Table | null, missing: readonly
   }
 
   const [title = ""] = titles;
-  const kind = KIND_TITLES[title.toLowerCase().replace(/s$/, "")];
+  const kind = KIND_TITLES.get(title.toLowerCase().replace(/s$/, ""));
   const other = kind && listed.find((member) => member.kind !== undefined && member.kind !== kind);
 
   if (other) {
@@ -65,11 +84,13 @@ const updateTable = (entry: Entry, token: Tokens.Table | null, missing: readonly
   const rows = (token?.rows ?? []).flatMap((row) => {
     const texts = row.map(({ text }) => text.replaceAll("|", "\\|"));
     const first = row[0]?.text ?? "";
-    const member = findMember(entry, first);
+    const member = matches.get(row);
 
     if (!member) {
-      if (isInherited(readRowName(first))) return [texts];
-      problems.push(`has ${first}, and the code does not`);
+      const name = readRowName(first);
+
+      if (isInherited(name)) return [texts];
+      problems.push(entry.members.some((other) => other.name === name || first === `\`${other.label}\``) ? `has ${first} more often than the code` : `has ${first}, and the code does not`);
 
       return [];
     }
@@ -91,7 +112,7 @@ const updateTable = (entry: Entry, token: Tokens.Table | null, missing: readonly
   });
 
   for (const member of missing) {
-    problems.push(`has no ${member.name}`);
+    problems.push(`has no ${member.name === "constructor" ? member.label : member.name}`);
     rows.push(columns.map((column) => createCell(member, column, "")));
   }
 
@@ -110,13 +131,16 @@ export const updatePages = ({ config, pages }: Project, { entries, commands }: A
   const problems: string[] = [];
   const texts = new Map(pages.map((page) => [page.name, [...page.parts]]));
 
-  const replace = (page: Page, { part, token }: ApiBlock, raw: string) => {
+  const replace = (page: Page, block: ApiBlock, raw: string) => {
+    // A person wrote the table behind a marker that needs a block of code, so the code goes between them.
+    const isOwn = block.token !== null && !(block.token.type === "table" && raw.startsWith(FENCE));
+    const part = isOwn ? block.part : block.marker;
     const parts = texts.get(page.name) ?? [];
     const old = parts[part] ?? "";
 
     const hasGap = part === parts.length - 1 || parts[part + 1]?.startsWith("\n");
 
-    parts[part] = token ? `${raw}${/\n*$/.exec(old)?.[0] ?? ""}` : `${old.trimEnd()}\n${raw}\n${hasGap ? "" : "\n"}`;
+    parts[part] = isOwn ? `${raw}${/\n*$/.exec(old)?.[0] ?? ""}` : `${old.trimEnd()}\n${raw}\n${hasGap ? "" : "\n"}`;
   };
 
   const names = new Set(entries.flatMap(({ name, members }) => [name, ...members.map((member) => `${name}.${member.name}`)]));
@@ -160,8 +184,8 @@ export const updatePages = ({ config, pages }: Project, { entries, commands }: A
     if (members.length === 0 && own.every(({ block }) => block.token === null)) continue;
 
     const tables = own.map(({ block }) => (block.token?.type === "table" ? block.token : null));
-    const shown = new Set(tables.flatMap((table) => table?.rows.flatMap(([cell]) => findMember(entry, cell?.text ?? "")?.name ?? []) ?? []));
-    const missing = members.filter(({ name }) => !shown.has(name));
+    const shown = new Set(tables.flatMap((table) => [...matchRows({ ...entry, members }, table).values()]));
+    const missing = members.filter((member) => !shown.has(member));
 
     for (const [index, { page, section, block }] of own.entries()) {
       const { raw, problems: found } = updateTable({ ...entry, members }, tables[index] ?? null, index === own.length - 1 ? missing : [], (name) => external.has(`${entry.name}.${name}`));
@@ -211,42 +235,80 @@ const decodeLink = (text: string) => {
   }
 };
 
-export const checkLinks = ({ root, wikiFolder, repository, pages, wikiFiles, paths }: Project): readonly string[] => {
-  const wiki = `https://github.com/${repository}/wiki`;
-  const blob = new RegExp(`^https://(?:github\\.com/${escape(repository)}/(?:blob|tree|raw)|raw\\.githubusercontent\\.com/${escape(repository)}(?:/refs/heads)?)/main/([^#?]+)(?:\\?[^#]*)?(?:#(.*))?`);
+const getWikiAddress = (repository: string) => `https://github.com/${repository}/wiki`;
+
+/** The path in the wiki and the anchor of a link, or `null` for a link to another place. */
+const readWikiLink = (repository: string, link: string) => {
+  const wiki = getWikiAddress(repository);
+  const raw = `https://raw.githubusercontent.com/wiki/${repository}`;
+  const base = [wiki, raw].find((address) => link === address || /^[/#?]/.test(link.startsWith(address) ? link.slice(address.length) : ""));
+
+  if (base === undefined && /^(?:[a-z][a-z+.-]*:|\/\/)/i.test(link)) return null;
+
+  const [, path = "", anchor] = /^([^?#]*)(?:\?[^#]*)?(?:#(.*))?$/s.exec(base === undefined ? link : link.slice(base.length).replace(/^\//, "")) ?? [];
+
+  return { isFull: base !== undefined, path: path === "" ? "" : posix.normalize(decodeLink(path)).replace(/^\.\//, ""), anchor };
+};
+
+/** The file of the wiki that a link shows, such as a picture. */
+export const findWikiFile = ({ repository, wikiFiles }: Project, link: string) => {
+  const path = readWikiLink(repository, link)?.path;
+
+  return wikiFiles.find((file) => file === path);
+};
+
+/** The path in the repository and the anchor of a link to GitHub. */
+const readFileLink = (repository: string, link: string) => {
+  const name = escape(repository);
+  const [, path, anchor] = new RegExp(`^https://(?:github\\.com/${name}/(?:blob|tree|raw)|raw\\.githubusercontent\\.com/${name}(?:/refs/heads)?)/main/([^#?]+)(?:\\?[^#]*)?(?:#(.*))?`).exec(link) ?? [];
+
+  return path === undefined ? null : { path, anchor };
+};
+
+/** An address of another website can only be tried, and that is no work for this check. */
+export const isOwnLink = ({ repository }: Project, link: string) => (readFileLink(repository, link) ?? readWikiLink(repository, link)) !== null;
+
+export const checkLinks = ({ repository, pages, wikiFiles, paths, files }: Project): readonly string[] => {
   const folders = new Set([...paths].flatMap((path) => path.split("/").slice(0, -1).map((_, index, parts) => parts.slice(0, index + 1).join("/"))));
 
-  const findAnchorProblem = (page: Page, anchor: string | undefined) => (anchor === undefined || page.anchors.has(decodeLink(anchor)) ? null : "no such section");
+  const findAnchorProblem = (page: Page, anchor: string | undefined) => (anchor === undefined || anchor === "" || page.anchors.has(decodeLink(anchor)) ? null : "no such section");
 
   const findFileProblem = (link: string, anchor: string | undefined) => {
-    const path = posix.normalize(decodeLink(link)).replace(/\/$/, "");
+    const path = posix.normalize(decodeLink(link)).replace(/^\.\//, "").replace(/\/$/, "");
     const readme = pages.find(({ name }) => name === "README");
 
     if (path !== "." && !paths.has(path) && !folders.has(path)) return "no such file in the repository";
 
-    return path === "README.md" && readme ? findAnchorProblem(readme, anchor) : null;
+    const lines = [...(anchor ?? "").matchAll(/(?<=^|-)L(\d+)/g)].map(([, line]) => Number(line));
+    const length = files.find((file) => file.path === path)?.text.trimEnd().split("\n").length ?? 0;
+
+    if (lines.some((line) => line < 1 || line > length)) return `the file has ${length} lines`;
+
+    if (lines.length > 0 || !anchor) return null;
+    if (path === "README.md" && readme) return findAnchorProblem(readme, anchor);
+
+    return /\.(?:md|markdown)$/i.test(path) ? null : "a file has only lines, such as #L12";
   };
 
   const findProblem = (page: Page, link: string) => {
-    const [, file, line] = blob.exec(link) ?? [];
+    const file = readFileLink(repository, link);
 
-    if (file) return findFileProblem(file, line);
+    if (file) return findFileProblem(file.path, file.anchor);
 
-    const isWikiLink = link === wiki || link.startsWith(`${wiki}/`) || link.startsWith(`${wiki}#`);
+    const target = readWikiLink(repository, link);
 
-    if ((/^[a-z][a-z+.-]*:/i.test(link) || link.startsWith("//")) && !isWikiLink) return null;
+    if (!target) return null;
 
-    const [path = "", anchor] = (isWikiLink ? link.slice(wiki.length).replace(/^\//, "") || "Home" : link).split("#");
+    const { isFull, path, anchor } = target;
 
-    if (path === "") return findAnchorProblem(page, anchor);
-    if (page.name === "README" && !isWikiLink) return existsSync(join(root, decodeLink(path))) ? findFileProblem(path, anchor) : "no such file in the repository";
+    if (path === "" && !isFull) return findAnchorProblem(page, anchor);
+    if (page.name === "README" && !isFull) return findFileProblem(path, anchor);
 
-    const name = posix.normalize(decodeLink(path));
-    const target = pages.find((other) => other.name !== "README" && other.name === name);
+    const other = pages.find(({ name }) => name !== "README" && name === (path || "Home"));
 
-    if (target) return findAnchorProblem(target, anchor);
+    if (other) return findAnchorProblem(other, anchor);
 
-    return !/\.md$/i.test(name) && existsSync(join(wikiFolder, name)) ? null : "no such page";
+    return wikiFiles.includes(path) ? null : "no such page";
   };
 
   return [

@@ -4,6 +4,8 @@ export type QmlMember = {
   readonly kind: "property" | "signal" | "method" | "enum" | "binding" | "object" | "other";
   readonly name: string;
   readonly start: number;
+  readonly end: number;
+  /** Without the members of a child. */
   readonly tokens: readonly Token[];
   readonly type?: string;
   readonly modifiers?: readonly string[];
@@ -22,11 +24,12 @@ const MODIFIERS = new Set(["default", "readonly", "required", "final", "override
 const WORD = /^[\p{L}_$]/u;
 /** An expression goes on when a line ends with one of these, or when the next line starts with one of the second list. */
 const GOES_ON = /^(?:[-+*/%&|^!~<>=?:.,]+|instanceof|in|typeof|new|void|return)$/;
-const CONTINUES = /^(?:[-*/%&|^<>=?:.,]+|\+|instanceof|in)$/;
+const CONTINUES = /^(?:[-*/%&|^<>=?:.,]+|\+|instanceof|in|else|catch|finally)$/;
 
-export const parseQml = (text: string): { readonly header: readonly Token[]; readonly root: QmlObject | null } => {
-  const tokens = tokenize(text);
+export const parseQml = (text: string): { readonly header: readonly Token[]; readonly root: QmlObject | null; readonly tokens: readonly Token[]; /** `false` when a part is no QML that this reader knows. */ readonly isRight: boolean } => {
+  const tokens = tokenize(text, true);
   let position = 0;
+  let isRight = true;
 
   const peek = (offset = 0) => tokens[position + offset]?.text ?? "";
   const isWord = (offset = 0) => WORD.test(peek(offset));
@@ -42,7 +45,7 @@ export const parseQml = (text: string): { readonly header: readonly Token[]; rea
   };
 
   const skipExpression = () => {
-    while (position < tokens.length && peek() !== ";" && peek() !== "}") {
+    while (position < tokens.length && (peek() !== ";" || peek(1) === "else") && peek() !== "}") {
       if (OPEN.has(peek())) skipBrackets();
       else position++;
 
@@ -52,6 +55,8 @@ export const parseQml = (text: string): { readonly header: readonly Token[]; rea
     }
     if (peek() === ";") position++;
   };
+
+  const getEnd = () => tokens[position - 1]?.end ?? text.length;
 
   const readPath = () => {
     let path = peek();
@@ -115,12 +120,12 @@ export const parseQml = (text: string): { readonly header: readonly Token[]; rea
     return { value: last < valueStart ? "" : text.slice(first, tokens[last]?.end), tokens: tokens.slice(start, position) };
   };
 
-  const readChild = (start: number, name: string | null, extra: Omit<QmlMember, "kind" | "name" | "start" | "tokens" | "child"> = {}): QmlMember => {
+  const readChild = (start: number, name: string | null, extra: Omit<QmlMember, "kind" | "name" | "start" | "end" | "tokens" | "child"> = {}): QmlMember => {
     const before = tokens.slice(start, position);
     const { head, target, ...child } = readObject();
     const own = name ?? (target ? `${child.type}.on.${target}` : (child.id ?? child.type));
 
-    return { ...extra, kind: extra.type === undefined ? "object" : "property", name: own, start: tokens[start]?.start ?? 0, tokens: [...before, ...head], child };
+    return { ...extra, kind: extra.type === undefined ? "object" : "property", name: own, start: tokens[start]?.start ?? 0, end: getEnd(), tokens: [...before, ...head], child };
   };
 
   function readMember(): QmlMember {
@@ -150,14 +155,14 @@ export const parseQml = (text: string): { readonly header: readonly Token[]; rea
       if (peek() !== ":") {
         if (peek() === ";") position++;
 
-        return { kind: "property", name, start: place, tokens: finish(), type, modifiers };
+        return { kind: "property", name, start: place, end: getEnd(), tokens: finish(), type, modifiers };
       }
       position++;
       if (isObjectAhead()) return readChild(start, name, { type, modifiers });
 
       const { value } = readValue(start);
 
-      return { kind: "property", name, start: place, tokens: finish(), type, modifiers, value };
+      return { kind: "property", name, start: place, end: getEnd(), tokens: finish(), type, modifiers, value };
     }
 
     if ((peek() === "signal" || peek() === "function") && isWord(1)) {
@@ -180,7 +185,7 @@ export const parseQml = (text: string): { readonly header: readonly Token[]; rea
         skipBrackets();
       }
 
-      return { kind, name, start: place, tokens: finish(), parameters };
+      return { kind, name, start: place, end: getEnd(), tokens: finish(), parameters };
     }
 
     if ((peek() === "enum" && isWord(1)) || (peek() === "component" && isWord(1) && peek(2) === ":")) {
@@ -194,7 +199,7 @@ export const parseQml = (text: string): { readonly header: readonly Token[]; rea
 
       skipBrackets();
 
-      return { kind: "enum", name, start: place, tokens: finish(), value: text.slice(open, tokens[position - 1]?.end) };
+      return { kind: "enum", name, start: place, end: getEnd(), tokens: finish(), value: text.slice(open, tokens[position - 1]?.end) };
     }
 
     if (isObjectAhead()) return readChild(start, null);
@@ -208,33 +213,33 @@ export const parseQml = (text: string): { readonly header: readonly Token[]; rea
 
         const { value } = readValue(start);
 
-        return { kind: "binding", name, start: place, tokens: finish(), value };
+        return { kind: "binding", name, start: place, end: getEnd(), tokens: finish(), value };
       }
       if (peek() === "{") {
         skipBrackets();
 
-        return { kind: "other", name, start: place, tokens: finish() };
+        return { kind: "other", name, start: place, end: getEnd(), tokens: finish() };
       }
     }
 
-    // Not QML that this reader knows. Its text still counts.
+    isRight = false;
     if (position === start) {
       if (OPEN.has(peek())) skipBrackets();
       else position++;
     }
 
-    return { kind: "other", name: "?", start: place, tokens: finish() };
+    return { kind: "other", name: "?", start: place, end: getEnd(), tokens: finish() };
   }
 
   while (position < tokens.length && !isObjectAhead()) position++;
 
   const before = tokens.slice(0, position);
 
-  if (position >= tokens.length) return { header: before, root: null };
+  if (position >= tokens.length) return { header: before, root: null, tokens, isRight };
 
   const { head, target: _, ...root } = readObject();
 
-  return { header: [...before, ...head, ...tokens.slice(position)], root };
+  return { header: [...before, ...head, ...tokens.slice(position)], root, tokens, isRight };
 };
 
 const splitParameters = (tokens: readonly Token[]): readonly (readonly Token[])[] => {

@@ -1,28 +1,34 @@
 import type { Tokens } from "marked";
 
-import type { Api } from "./api.js";
-import { checkLinks, updatePages } from "./compare.js";
+import { isOwnLink } from "./compare.js";
 import { checkExamples } from "./examples.js";
-import { type Example, readPage } from "./pages.js";
-import type { Project } from "./project.js";
+import { type Loaded, listProblems } from "./load.js";
+import { createEntries, listChanges } from "./lock.js";
+import { type Example, type Page, type Section, readPage } from "./pages.js";
+import { matchPart, matchPath } from "./project.js";
 import { type CodeFile, type SourceFile, readCode } from "./symbols.js";
-import { type Ties, tieSections } from "./ties.js";
+import { isShell, tieSections } from "./ties.js";
 import { tokenize } from "./tokens.js";
 
-type Damage = { readonly line: number; readonly from: string; readonly to: string; readonly text: string; /** An import counts where the code uses it. */ readonly isImport: boolean };
+type Damage = { readonly path: string; readonly line: number; readonly from: string; readonly to: string; readonly text: string; /** An import counts where the code uses it. */ readonly isImport: boolean };
+
+/** How many mistakes the eval made, and the ones that nothing noticed. */
+export type Result = { readonly made: number; readonly unnoticed: readonly string[] };
 
 export type CodeResult = {
-  readonly damaged: number;
-  readonly unnoticed: readonly string[];
-  /** The number of sections that one change sends someone to, for each change. */
-  readonly counts: readonly number[];
-  /** Changes that leave no valid file, so no reader could have seen them. */
-  readonly broken: number;
+  readonly code: Result;
+  readonly settings: Result;
   /** The files that count only as a whole. */
-  readonly whole: readonly string[];
+  readonly whole: Result;
+  /** The number of sections that one change of the code sends someone to, for each change. */
+  readonly counts: readonly number[];
+  /** Changes that leave no valid file, so nobody could have made them. */
+  readonly broken: number;
+  /** Changes in parts that `wiki.json` leaves out. */
+  readonly ignored: number;
+  /** `true` when the project has nothing but its `wiki.json`. */
+  readonly isEmpty: boolean;
 };
-
-export type PageResult = { readonly damaged: number; readonly unnoticed: readonly string[] };
 
 const TEXTS = /"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/;
 const PYTHON_COMMENT = /(?<comment>#[^\n]*|"""[^]*?"""|'''[^]*?''')/;
@@ -36,7 +42,13 @@ const SWAPS: Readonly<Record<string, string>> = {
   ...{ true: "false", false: "true", True: "False", False: "True", and: "or", or: "and" },
 };
 
+/** A changed keyword leaves no valid code. */
+const KEYWORDS = new Set(
+  "abstract alias any as async await boolean break case catch class const continue debugger declare default delete do else enum export extends finally for from function get if implements import in infer instanceof interface is keyof let module namespace never new null number of on pragma private property protected public readonly required return satisfies set signal static string super switch symbol this throw try type typeof undefined unknown var void while with yield".split(" "),
+);
+
 const damage = (part: string): string | null => {
+  if (KEYWORDS.has(part)) return null;
   if (Object.hasOwn(SWAPS, part)) return SWAPS[part] ?? null;
   if (/^\d/.test(part)) return `${part}1`;
   if (/^["']/.test(part)) return `${part.slice(0, -1)}x${part.at(-1)}`;
@@ -83,13 +95,13 @@ const damageCode = ({ path, text }: SourceFile): readonly Damage[] => {
     const to = isVersion ? null : damage(from);
     const line = findLine(index);
 
-    return to === null ? [] : [{ line, from, to, isImport: isImport(line), text: `${text.slice(0, index)}${to}${text.slice(index + from.length)}` }];
+    return to === null ? [] : [{ path, line, from, to, isImport: isImport(line), text: `${text.slice(0, index)}${to}${text.slice(index + from.length)}` }];
   });
   const cleanLines = clean.split("\n");
   const removed = lines.flatMap((from, index) => {
     if (!/\w/.test(cleanLines[index] ?? "")) return [];
 
-    return [{ line: index + 1, from: from.trim(), to: "no line", isImport: isImport(index + 1), text: lines.filter((_, other) => other !== index).join("\n") }];
+    return [{ path, line: index + 1, from: from.trim(), to: "no line", isImport: isImport(index + 1), text: lines.filter((_, other) => other !== index).join("\n") }];
   });
 
   return [...words, ...removed];
@@ -98,53 +110,76 @@ const damageCode = ({ path, text }: SourceFile): readonly Damage[] => {
 /** Keeps the eval short in a large project, and always takes the same places. */
 const sample = <T>(items: readonly T[], most: number) => (items.length <= most ? items : Array.from({ length: most }, (_, index) => items[Math.floor((index * items.length) / most)] as T));
 
-const MOST_IN_FILE = 500;
+const MOST_CHANGES = 600;
+/** Also a small file gets some changes. */
+const LEAST_IN_FILE = 4;
+const MOST_MISTAKES = 400;
 
-/** Changes the real code, and counts the sections that each change reaches. */
-export const evaluateCode = (code: readonly CodeFile[], files: readonly SourceFile[], ties: Ties, isIgnored: (id: string) => boolean): CodeResult => {
-  const readers = new Map<string, string[]>();
-  const unnoticed: string[] = [];
+/** Changes the real code, and asks the same question as `check` after each change: what must someone read again? */
+export const evaluateCode = ({ project, code, api, ties }: Loaded): CodeResult => {
+  const accepted = createEntries(project, code, ties);
+  const isIgnored = (path: string) => project.config.ignore?.some((pattern) => matchPath(path, pattern)) ?? false;
+  const own = code.filter(({ path, rest }) => rest !== null && !isIgnored(path));
+  const findText = (path: string) => project.files.find((file) => file.path === path) as SourceFile;
+
+  /** Whether two versions of a file differ only in parts that `wiki.json` leaves out. */
+  const isLeftOut = (old: CodeFile, now: CodeFile) => {
+    const hashes = new Map(old.symbols.map(({ id, hash }) => [id, hash]));
+    const ids = new Set(now.symbols.map(({ id }) => id));
+    const changed = [...now.symbols.filter(({ id, hash }) => hashes.get(id) !== hash).map(({ id }) => id), ...[...hashes.keys()].filter((id) => !ids.has(id))];
+
+    return old.rest === now.rest && changed.length > 0 && changed.every((id) => project.config.ignore?.some((pattern) => matchPart(id, pattern)));
+  };
+
+  /** What a change of one file leads to. */
+  const decide = (after: CodeFile) => {
+    const files = code.map((file) => (file.path === after.path ? after : file));
+    const now = tieSections(project, files, api);
+
+    return { changes: listChanges(accepted, createEntries(project, files, now), now.symbols), hasProblem: now.problems.some((problem) => !ties.problems.includes(problem)) };
+  };
+
+  const damages = own.filter(({ isOpaque }) => !isOpaque).map(({ path }) => damageCode(findText(path)));
+  const total = damages.reduce((sum, { length }) => sum + length, 0);
+  const chosen = damages.flatMap((places) => sample(places, Math.max(LEAST_IN_FILE, Math.round((MOST_CHANGES * places.length) / total))));
+  const results = { code: { made: 0, unnoticed: [] as string[] }, settings: { made: 0, unnoticed: [] as string[] } };
   const counts: number[] = [];
-  const whole: string[] = [];
   let broken = 0;
+  let ignored = 0;
 
-  for (const [key, ids] of ties.sections) for (const id of ids.keys()) readers.set(id, [...(readers.get(id) ?? []), key]);
+  for (const [index, after] of readCode(chosen.map(({ path, text }) => ({ path, text }))).entries()) {
+    const { path, line, from, to, isImport } = chosen[index] as Damage;
+    const before = code.find((file) => file.path === path) as CodeFile;
+    const { symbols } = before;
+    const isCode = symbols.some((symbol) => symbol.isCode);
+    const result = isCode ? results.code : results.settings;
 
-  for (const file of files) {
-    const before = code.find(({ path }) => path === file.path);
-
-    if (isIgnored(file.path) || !before || before.symbols.length === 0) continue;
-    if (before.isOpaque) {
-      whole.push(file.path);
+    if (after.isOpaque) {
+      broken++;
       continue;
     }
 
-    const damages = sample(damageCode(file), MOST_IN_FILE);
-    const isCode = before.symbols.some((symbol) => symbol.isCode);
-
-    for (const [index, after] of readCode(damages.map(({ text }) => ({ path: file.path, text }))).entries()) {
-      if (after.isOpaque) {
-        broken++;
-        continue;
-      }
-
-      const { line, from, to, isImport } = damages[index] as Damage;
-      const hashes = new Map(after.symbols.map(({ id, hash }) => [id, hash]));
-      const changed = before.symbols.filter(({ id, hash }) => hashes.get(id) !== hash);
-
-      if (changed.length > 0 && changed.every(({ id }) => isIgnored(id))) continue;
-
-      const sections = new Set(changed.flatMap(({ id }) => readers.get(id) ?? []));
-      // A data file has no exact places, and the text around the named parts can be anywhere in its file.
-      const isRight = !isCode || isImport || changed.some((symbol) => symbol.id === file.path || (symbol.line <= line && line <= symbol.lastLine));
-
-      counts.push(sections.size);
-      if (sections.size === 0) unnoticed.push(`${file.path}:${line} ${from} → ${to}`);
-      else if (!isRight) unnoticed.push(`${file.path}:${line} ${from} → ${to} (it counts as a change of ${changed.map(({ name }) => name).join(", ")})`);
+    if (isLeftOut(before, after)) {
+      ignored++;
+      continue;
     }
+
+    const { changes, hasProblem } = decide(after);
+    const sections = changes.filter((change) => change.kind === "section");
+    const ids = new Set(sections.flatMap(({ changed, dropped, removed }) => [...[...changed, ...dropped].map(({ id }) => id), ...removed]));
+    // A data file has no exact places, and the text around the named parts can be anywhere in its file.
+    const isRight = !isCode || isImport || hasProblem || changes.some(({ kind, key }) => kind === "file" && key === path) || symbols.some((symbol) => ids.has(symbol.id) && (symbol.id === path || (symbol.line <= line && line <= symbol.lastLine)));
+
+    result.made++;
+    if (isCode) counts.push(sections.length);
+    if (changes.length === 0 && !hasProblem) result.unnoticed.push(`${path}:${line} ${from} → ${to}`);
+    else if (!isRight) result.unnoticed.push(`${path}:${line} ${from} → ${to} (it counts as a change of ${[...ids].join(", ")})`);
   }
 
-  return { damaged: counts.length, unnoticed, counts, broken, whole };
+  const opaque = own.filter(({ isOpaque }) => isOpaque).map(({ path }) => findText(path));
+  const added = readCode(opaque.map(({ path, text }) => ({ path, text: `${text}x` })));
+
+  return { ...results, whole: { made: opaque.length, unnoticed: added.filter((after) => decide(after).changes.length === 0).map(({ path }) => path) }, counts, broken, ignored, isEmpty: own.every(({ path }) => path === "wiki.json") };
 };
 
 /** Finds the names, types and defaults in the source of a table. The other columns are for people. */
@@ -160,66 +195,85 @@ const listCells = (raw: string, { header }: Tokens.Table) => {
   );
 };
 
-/** Makes mistakes in the parts of the pages that the code decides, and expects an error for each one, also after an accept. */
-export const evaluatePages = (project: Project, code: readonly CodeFile[], api: Api): PageResult => {
-  const unnoticed: string[] = [];
-  let damaged = 0;
+type Mistake = { readonly page: Page; readonly key: string; /** The place in the page. */ readonly at: number; readonly from: string; readonly to: string };
 
-  for (const page of project.pages) {
-    for (const { key, blocks } of page.sections) {
-      for (const { part, token } of blocks) {
-        const raw = page.parts[part] ?? "";
-        const places = token?.type === "table" ? listCells(raw, token) : [...raw.matchAll(/(?<=\n[^\n]*)([A-Za-z][\w-]{2,})(?=[^\n]*\n)/g)].map(({ index, 0: word }) => ({ index, word }));
+const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-        for (const { index, word } of places) {
-          const at = index + word.length;
-          const text = page.parts.map((other, place) => (place === part ? `${raw.slice(0, at)}x${raw.slice(at)}` : other)).join("");
-          const pages = project.pages.map((other) => (other === page ? readPage(page.name, text) : other));
+/** A name of the code with one letter more, such as `lengthx` in a table. */
+const listWrongCells = (page: Page): readonly Mistake[] =>
+  page.sections.flatMap(({ key, blocks }) =>
+    blocks.flatMap(({ part, token }) => {
+      const raw = page.parts[part] ?? "";
+      const start = page.parts.slice(0, part).join("").length;
+      const places = token?.type === "table" ? listCells(raw, token) : token ? [...raw.matchAll(/(?<=\n[^\n]*)([A-Za-z][\w-]{2,})(?=[^\n]*\n)/g)].map(({ index, 0: word }) => ({ index, word })) : [];
 
-          damaged++;
-          if (updatePages({ ...project, pages }, api).problems.length === 0) unnoticed.push(`${key}: ${word} → ${word}x`);
-        }
-      }
-    }
-  }
+      return places.map(({ index, word }) => ({ page, key, at: start + index, from: word, to: `${word}x` }));
+    }),
+  );
 
-  // A wrong name in the text of each section, one for each section to keep the eval short. Nothing compares the names of a section that is not about this code.
-  for (const page of project.pages) {
-    for (const section of page.sections.filter(({ marks }) => !marks?.includes("none"))) {
-      const word = section.codes.find((text) => /^[A-Za-z]\w*(?:\.\w+)*(?:\(.*\))?$/.test(text) && text.length > 3 && !Object.values(project.config.external ?? {}).flat().some((name) => name === text));
+/** One wrong name in the text of a section. Nothing compares the names of a section that is not about this code. */
+const findWrongName = ({ marks, codes, text }: Section, external: readonly string[]) => {
+  const word = marks?.includes("none") ? undefined : codes.find((name) => /^[A-Za-z]\w*(?:\.\w+)*(?:\(.*\))?$/.test(name) && name.length > 3 && !external.includes(name) && text.includes(`\`${name}\``));
 
-      if (!word) continue;
-
-      const wrong = word.replace(/^[\w.]+/, "$&Xq");
-      const sections = page.sections.map((other) => (other === section ? { ...other, codes: other.codes.map((text) => (text === word ? wrong : text)) } : other));
-      const { problems } = tieSections({ ...project, pages: [{ ...page, sections }] }, code, api);
-
-      damaged++;
-      if (!problems.some((problem) => problem.includes(`\`${wrong}\``))) unnoticed.push(`${section.key}: ${word} → ${wrong}`);
-    }
-  }
-
-  for (const page of project.pages) {
-    for (const section of page.sections) {
-      for (const link of new Set(section.links)) {
-        const wrong = link.endsWith("/wiki") ? `${link}/Gone` : link.replace(/[^#]+$|#$/, "$&-gone");
-        const sections = page.sections.map((other) => (other === section ? { ...other, links: [wrong] } : other));
-
-        // An address of another website can only be tried, and that is no work for this check.
-        if (!isOwnLink(project, link)) continue;
-        damaged++;
-        if (!checkLinks({ ...project, pages: [...project.pages.filter((other) => other !== page), { ...page, sections }] }).some((problem) => problem.includes(wrong))) unnoticed.push(`${section.key}: ${link} → ${wrong}`);
-      }
-    }
-  }
-
-  return { damaged, unnoticed };
+  return word === undefined ? [] : [{ index: text.indexOf(`\`${word}\``) + 1, from: word, to: word.replace(/^[\w.]+/, "$&Xq") }];
 };
 
-const isOwnLink = ({ repository }: Project, link: string) => !/^(?:[a-z][a-z+.-]*:|\/\/)/i.test(link) || new RegExp(`^https://(?:github\\.com/${repository}/(?:(?:blob|tree|raw)/main|wiki)|raw\\.githubusercontent\\.com/${repository}/)`, "i").test(link);
+/** A wrong page or file, and a wrong place in it. */
+const listWrongLinks = ({ links, text }: Section, isOwn: (link: string) => boolean) =>
+  [...new Set(links)].filter(isOwn).flatMap((link) => {
+    const found = new RegExp(`(?<=\\]\\(<?|["'=]|\\]:\\s*<?)${escape(link)}(?![^)"'\\s>])`).exec(text);
+    const [, path = "", query = "", anchor = ""] = /^([^?#]*)(\?[^#]*)?(#.*)?$/.exec(link) ?? [];
+
+    if (!found) return [];
+
+    return [
+      ...(path === "" ? [] : [`${path.endsWith("/wiki") ? `${path}/Gone` : path.replace(/\/?$/, "-gone")}${query}${anchor}`]),
+      ...(anchor === "" ? [] : [`${path}${query}${anchor}${/^#L\d/.test(anchor) ? "999999" : "-gone"}`]),
+    ].map((to) => ({ index: found.index, from: link, to }));
+  });
+
+/** A call with an option that no program has. */
+const listWrongCalls = ({ examples, text }: Section, commands: readonly string[]) =>
+  examples.filter(({ language }) => isShell(language)).flatMap(({ code }) => {
+    const start = text.indexOf(code.trimEnd());
+    const found = commands.flatMap((name) => [...code.matchAll(new RegExp(`(?<=^\\s*(?:bunx |npx |uvx )?)${escape(name)}(?= )`, "gm"))]);
+
+    return start < 0 ? [] : found.map(({ index, 0: name }) => ({ index: start + index, from: name, to: `${name} --wiki-check-gone` }));
+  });
+
+/** Makes mistakes in the parts of the pages that the code decides, and expects that `check` has a problem with each one that nobody can accept. */
+export const evaluatePages = (loaded: Loaded): Result => {
+  const { project, code, api } = loaded;
+  const external = Object.values(project.config.external ?? {}).flat();
+  const mistakes = project.pages.flatMap((page): readonly Mistake[] => {
+    const text = page.parts.join("");
+    let end = 0;
+
+    return [
+      ...listWrongCells(page),
+      ...page.sections.flatMap((section) => {
+        const start = text.indexOf(section.text, end);
+
+        end = start + section.text.length;
+
+        return [...findWrongName(section, external), ...listWrongLinks(section, (link) => isOwnLink(project, link)), ...listWrongCalls(section, api.commands.map(({ name }) => name))].map(({ index, from, to }) => ({ page, key: section.key, at: start + index, from, to }));
+      }),
+    ];
+  });
+  const chosen = sample(mistakes, MOST_MISTAKES);
+  const unnoticed = chosen.filter(({ page, at, from, to }) => {
+    const text = page.parts.join("");
+    const pages = project.pages.map((other) => (other === page ? readPage(page.name, `${text.slice(0, at)}${to}${text.slice(at + from.length)}`, page.file) : other));
+    const changed = { ...project, pages };
+
+    return listProblems({ project: changed, code, api, ties: tieSections(changed, code, api) }).length === 0;
+  });
+
+  return { made: chosen.length, unnoticed: unnoticed.map(({ key, from, to }) => `${key}: ${from} → ${to}`) };
+};
 
 /** Gives each example a name that does not exist, all in one run, and expects that the check finds each one. */
-export const evaluateExamples = async (project: Project, api: Api): Promise<PageResult> => {
+export const evaluateExamples = async ({ project, api }: Loaded): Promise<Result> => {
   const expected: string[] = [];
 
   const addMistake = ({ language, code }: Example) => {
@@ -247,12 +301,12 @@ export const evaluateExamples = async (project: Project, api: Api): Promise<Page
     })),
   }));
 
-  if (expected.length === 0) return { damaged: 0, unnoticed: [] };
+  if (expected.length === 0) return { made: 0, unnoticed: [] };
 
   const { problems } = await checkExamples({ ...project, pages }, api);
 
   return {
-    damaged: expected.length,
+    made: expected.length,
     unnoticed: expected.flatMap((item) => {
       const [name = "", key = ""] = item.split("|");
 
