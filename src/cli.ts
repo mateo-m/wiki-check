@@ -6,7 +6,7 @@ import { updatePages } from "./compare.js";
 import { type Result, evaluateCode, evaluateExamples, evaluatePages } from "./evaluate.js";
 import { checkExamples } from "./examples.js";
 import { type Loaded, listPending, listProblems, load } from "./load.js";
-import { type Change, LOCK_FILE, acceptChanges, createEntries, readLock, writeLock, writeWhole } from "./lock.js";
+import { type Change, LOCK_FILE, acceptChanges, createEntries, hasLock, readLock, writeLock, writeWhole } from "./lock.js";
 import { TEMPORARY_FOLDER, findLastCommit, hasCommonStart, runGit } from "./project.js";
 import type { CodeSymbol } from "./symbols.js";
 import type { Ties } from "./ties.js";
@@ -163,10 +163,8 @@ const accept = async (loaded: Loaded, names: readonly string[]) => {
   if (/^[\da-f]{40}$/.test(lock.wiki) && !hasCommonStart(project.wikiFolder, lock.wiki)) throw new Error(`${LOCK_FILE} belongs to the commit ${lock.wiki}, and the history of the wiki in ${project.wikiFolder} does not have it. Fetch it, or clone the right wiki.`);
 
   const pending = listPending(loaded);
-  // A lock without sections can also be one that someone emptied.
-  const isFirst = lock.files.size === 0 && lock.sections.size === 0;
 
-  if (names.length === 0 && !isFirst && pending.length > 0) throw new Error(`Name what you read: ${pending.map(({ key }) => key).join(", ")}`);
+  if (names.length === 0 && hasLock(project.root) && pending.length > 0) throw new Error(`Name what you read: ${pending.map(({ key }) => key).join(", ")}`);
 
   const accepted = names.length === 0 ? pending : findNamed(pending, names);
 

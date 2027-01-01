@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
 
 import { listPending, listProblems } from "../src/load.js";
 import { LOCK_FILE } from "../src/lock.js";
@@ -91,6 +93,13 @@ describe("the lock", () => {
     expect(run("accept", "Types")).toMatchObject({ exitCode: 1 });
     expect(listKeys()).toEqual(["Types#time"]);
     expect(run("eval")).toMatchObject({ exitCode: 1 });
+  }, 60_000);
+
+  test("accepts everything at once only in a project that has no lock file", () => {
+    rmSync(join(root, LOCK_FILE));
+    expect(run("accept")).toMatchObject({ exitCode: 0 });
+    write(LOCK_FILE, JSON.stringify({ wiki: runGit(join(root, ".wiki"), "rev-parse", "HEAD"), files: {}, sections: {} }));
+    expect(run("accept")).toMatchObject({ exitCode: 1, output: expect.stringContaining("Name what you read: ") });
   }, 60_000);
 
   test("asks someone to read the sidebar and the settings of the check", () => {

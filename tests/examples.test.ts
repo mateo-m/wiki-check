@@ -47,6 +47,7 @@ describe("a wrong example", () => {
     ["a name of an inner function", ".wiki/Types.md", "## Time", "```qml\nItem { function go() { function nested(missing) { return missing; } return missing.fire(nested); } }\n```\n\n## Time", "missing is not defined"],
     ["a name that only another signal gives", ".wiki/Types.md", "## Time", "```qml\nTimer { onTriggered: mouse.never() }\n```\n\n## Time", "mouse is not defined"],
     ["a name of another signal of the same type", ".wiki/Types.md", "## Time", "```qml\nMouseArea { onWheel: console.log(mouse.x) }\n```\n\n## Time", "mouse is not defined"],
+    ["a class that an inner class extends", ".wiki/Types.md", "## Time", "```qml\nItem { function go() { class Child extends NoBase {} return Child; } }\n```\n\n## Time", "NoBase is not defined"],
     ["a name of a signal in a function", ".wiki/Types.md", "## Time", "```qml\nMouseArea { onClicked: () => console.log(mouse.x) }\n```\n\n## Time", "mouse is not defined"],
     ["a name of another signal of a target", ".wiki/Types.md", "## Time", "```qml\nItem { MouseArea { id: area } Connections { target: area; onClicked: console.log(wheel.x) } }\n```\n\n## Time", "wheel is not defined"],
     ["a name behind a comment with a bracket", ".wiki/Types.md", "## Time", "```qml\n// Such as Item {\nItem { width: absent.width }\n```\n\n## Time", "absent is not defined"],

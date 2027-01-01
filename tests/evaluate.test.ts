@@ -33,6 +33,7 @@ test("the eval finds a wrong name in a heading, which also renames the section",
 test.each<[string, string, string]>([
   ["a name that is also in a quoted example", "<!-- code: none -->\n\nFree for everyone.", "<!-- code: src/limit.ts -->\n\n> ~~~text\n> `LIMIT`\n> ~~~\n\nFree for `LIMIT`."],
   ["a link next to a page with a name like a wrong one", "Free for everyone.", "[Home](Home) and [more](Gone1)."],
+  ["a command that also stands in the output before it", "<!-- code: none -->\n\nFree for everyone.", "<!-- code: none -->\n\n```text\nclock stop\n```\n\n```sh\nclock stop\n```"],
   ["a link that is its own text", "Free for everyone.", "<https://github.com/someone/clock/wiki/Types>"],
   ["a link with its address in another place", "Free for everyone.", "[See the types][types]\n\n[types]: Types"],
 ])("the eval finds %s", (_name, find, replace) => {
@@ -78,6 +79,12 @@ Rectangle {
   ])("%s", (_name, find, replace) => {
     expect(FILE).toContain(find);
     expect(listTexts(FILE)).not.toContain(FILE.replace(find, replace));
+  });
+
+  test.each([["property real size: 2.5", "property int size: 2.5"], ["property var size: 2", "property string size: 2"], ['property color shade: "red"', 'property color shade: "red2"']])("%s", (line, wrong) => {
+    const file = FILE.replace("property bool open", `property bool open; ${line}`);
+
+    expect(listTexts(file)).not.toContain(file.replace(line, wrong));
   });
 
   test.each<[string, string, string]>([

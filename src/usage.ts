@@ -2,7 +2,7 @@ import type { Command } from "./api.js";
 
 type Option = { readonly name: string; readonly hasValue: boolean; readonly isRequired: boolean; /** The number of words in front of it. */ readonly after: number };
 type Word = { readonly text: string; readonly isFree: boolean; readonly isOptional: boolean; readonly isRepeated: boolean };
-type Form = { readonly options: readonly Option[]; readonly words: readonly Word[] };
+type Form = { readonly options: readonly Option[]; readonly words: readonly Word[]; /** The reader of Python takes `-5` as a value. The one of Node.js takes it as an option. */ readonly hasNegatives: boolean };
 
 /** Reads the forms after `Usage:`, one for each line that starts with the name of the command. */
 const readForms = ({ name, usage }: Command): readonly Form[] => {
@@ -10,6 +10,9 @@ const readForms = ({ name, usage }: Command): readonly Form[] => {
   const forms = text.split(new RegExp(`(?:^|\\n)\\s*(?=${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:\\s|$))`)).filter((form) => form.trim() !== "");
   // argparse of Python shows the options of `[options]` in a list below.
   const listed = [...usage.matchAll(/^\s+(?:-\w,?\s+)?(--?[\w-]+)(?:[ =]([<[A-Z][^\s]*))?/gm)].map(([, option = "", value]) => ({ name: option, hasValue: value !== undefined, isRequired: false }));
+
+  // Only argparse of Python writes the word like this.
+  const isArgparse = /^usage: /m.test(usage);
 
   return forms.map((form) => {
     const parts = form.trim().slice(name.length).match(/\[[^\]]*\](?:\.\.\.)?|\([^)]*\)|<[^>]*>(?:\.\.\.)?|\S+/g) ?? [];
@@ -33,20 +36,21 @@ const readForms = ({ name, usage }: Command): readonly Form[] => {
           if (isNextValue) index++;
         }
       } else {
-        const isFree = /^<|^[A-Z_]+$/.test(inner) || isOptional || !/^[\w|-]+$/.test(inner);
+        // argparse writes each value as a plain word, behind the options.
+        const isFree = /^<|^[A-Z_]+$/.test(inner) || isOptional || !/^[\w|-]+$/.test(inner) || (isArgparse && options.length > 0);
 
         words.push({ text: inner.replace(/\s*\.\.\.$/, ""), isFree, isOptional, isRepeated: /\.\.\./.test(part) });
       }
     }
 
-    return { options, words };
+    return { options, words, hasNegatives: isArgparse };
   });
 };
 
 const startsOption = (text: string) => /^--?[A-Za-z]/.test(text);
 
 /** Compares a call with one form. `depth` is the number of subcommands that fit, such as 2 for `user add Ann` and `user add <name>`. */
-const compareForm = ({ options, words }: Form, args: readonly string[]): { readonly depth: number; readonly problem: string | null } => {
+const compareForm = ({ options, words, hasNegatives }: Form, args: readonly string[]): { readonly depth: number; readonly problem: string | null } => {
   const given: string[] = [];
   const names = new Set<string>();
   const mistakes: string[] = [];
@@ -56,7 +60,7 @@ const compareForm = ({ options, words }: Form, args: readonly string[]): { reado
   for (let index = 0; index < args.length; index++) {
     const arg = args[index] ?? "";
 
-    if (!startsOption(arg)) {
+    if (!startsOption(arg) && (hasNegatives || !/^-\d/.test(arg))) {
       given.push(arg);
       continue;
     }
@@ -76,8 +80,8 @@ const compareForm = ({ options, words }: Form, args: readonly string[]): { reado
     if (!option.hasValue && value !== undefined) mistakes.push(`takes no value for ${name}`);
     else if (option.hasValue && value === undefined) {
       index++;
-      // The readers of Node.js and Python take `-h` as the next option, and `-5` or `-` as a value.
-      if (!args[index] || /^-[^\d.]/.test(args[index] ?? "")) mistakes.push(`needs a value after ${name}`);
+      // Both take `-h` as the next option, and `-` as a value.
+      if (!args[index] || (hasNegatives ? /^-[^\d.]/ : /^-./).test(args[index] ?? "")) mistakes.push(/^-\d/.test(args[index] ?? "") ? `needs ${name}=${args[index]} for a value that starts with a dash` : `needs a value after ${name}`);
     } else if (option.hasValue && value === "") mistakes.push(`needs a value after ${name}`);
   }
 

@@ -41,8 +41,29 @@ export type Page = {
 };
 
 const MARK = /^\s*<!--\s*(api|code|also code):\s*((?!-->)\S(?:(?!-->)[^])*?)\s*-->\s*$/;
-// Each comment that someone could mean as a marker, also with a mistake in it.
-const MARK_LIKE = /<!--\s*(?:apis?|(?:also\s+)?codes?)\b/i;
+const MARK_WORDS = ["api", "code", "alsocode"];
+
+/** Whether a word is another one with one letter too many, too few or wrong, or with two letters in the wrong order. */
+const isAlmost = (word: string, right: string) => {
+  const from = [...word].findIndex((letter, index) => letter !== right[index]);
+  const start = from < 0 ? word.length : from;
+  const [end, rightEnd] = [word.slice(start), right.slice(start)];
+
+  return word === right || end.slice(1) === rightEnd || end === rightEnd.slice(1) || (end.slice(1) === rightEnd.slice(1) && start > 0) || (end.slice(2) === rightEnd.slice(2) && end[0] === rightEnd[1] && end[1] === rightEnd[0]);
+};
+
+/** Finds the comments that someone meant as a marker, also with a mistake in them, such as `<!-- also-code: a -->`, `<!-- cdoe: a -->` or `<!-- code a -->`. */
+const isMarkerLike = (html: string) =>
+  [...html.matchAll(/<!--([^]*?)(?:-->|$)/g)].some(([, comment = ""]) => {
+    const [, word] = /^\s*([a-z][a-z\s_-]*?)\s*[:=]/i.exec(comment) ?? [];
+
+    if (word !== undefined) return MARK_WORDS.some((right) => isAlmost(word.toLowerCase().replace(/[\s_-]/g, ""), right));
+
+    const [, names] = /^\s*(?:apis?|(?:also[\s_-]*)?codes?)(?![\w-])([^]*)$/i.exec(comment) ?? [];
+
+    // A comment such as `Code sample for the docs` is a sentence, and no list of names.
+    return names !== undefined && names.split(",").every((name) => !/\s/.test(name.trim()));
+  });
 
 const decode = (text: string) =>
   text.replace(/&(amp|lt|gt|quot|#39);/g, (_, name: string) => ({ amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" })[name] ?? "");
@@ -139,7 +160,7 @@ export const readPage = (name: string, source: string, file = ""): Page => {
       let isMarked = false;
 
       walkTokens(own, (token) => {
-        if (token.type !== "html" || !MARK_LIKE.test(token.raw) || (own.includes(token) && MARK.test(token.raw))) return;
+        if (token.type !== "html" || !isMarkerLike(token.raw) || (own.includes(token) && MARK.test(token.raw))) return;
 
         throw new Error(`${key}: ${token.raw.trim()} is not a marker. Write it as <!-- code: name -->, on a line of its own, and not in a list, a quote or a sentence.`);
       });

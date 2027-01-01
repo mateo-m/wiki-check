@@ -21,7 +21,7 @@ describe("a call in an example", () => {
     "clock user add Ann --role reader --force",
     "clock user list",
     "clock make <folder> [--quiet]",
-    "clock make app --zone -5",
+    "clock make app --zone=-5",
     "clock make app --zone -",
   ])("%s", (line) => {
     expect(findProblem(line)).toBeNull();
@@ -34,6 +34,8 @@ describe("a call in an example", () => {
     ["clock make app --zo'ne' UTC --ty\"po\"", "has no option --typo"],
     ["clock make app --zone", "needs a value after --zone"],
     ["clock make app --zone -x", "needs a value after --zone"],
+    ["clock make app --zone -5", "needs --zone=-5 for a value that starts with a dash"],
+    ["clock make -5", "has no option -5"],
     ['clock make app --zone=""', "needs a value after --zone"],
     ['clock make ""', "needs <folder>"],
     ["clock make app more", "does not know more"],
@@ -53,6 +55,13 @@ test("an option --version with a value hides no other mistake", () => {
   expect(findCallProblem(command, ["publish", "--version", "1.0.0", "--typo"])).toBe("has no option --typo");
   expect(findCallProblem(command, ["--typo", "publish", "--version", "1.0.0"])).toBe("has no option --typo");
   expect(findCallProblem(command, ["publish", "--help"])).toBeNull();
+});
+
+test("the reader of Python takes a negative number as a value", () => {
+  const command = { name: "clock", usage: "usage: clock [-h] [--zone ZONE] hours" };
+
+  expect(findCallProblem(command, ["--zone", "-5", "-2"])).toBeNull();
+  expect(findCallProblem(command, ["--zone", "-x", "2"])).toBe("needs a value after --zone");
 });
 
 test.each(["clock", "clock make", "clock user add"])("a sentence can name %s", (line) => {

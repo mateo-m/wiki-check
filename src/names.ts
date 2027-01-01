@@ -51,6 +51,8 @@ const listFree = (source: ts.SourceFile): Free => {
   const isDeclared = (node: ts.Identifier) => (ts.isShorthandPropertyAssignment(node.parent) ? checker.getShorthandAssignmentValueSymbol(node.parent) : checker.getSymbolAtLocation(node)) !== undefined;
 
   const visit = (node: ts.Node) => {
+    // `class A extends B` needs the value `B`.
+    if (ts.isExpressionWithTypeArguments(node) && ts.isHeritageClause(node.parent) && node.parent.token === ts.SyntaxKind.ExtendsKeyword && ts.isClassLike(node.parent.parent)) return visit(node.expression);
     if (ts.isTypeNode(node)) return;
     if (ts.isIdentifier(node) && isReference(node) && !isDeclared(node)) {
       names.add(node.text);

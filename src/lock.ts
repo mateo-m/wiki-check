@@ -25,10 +25,12 @@ export type Lock = Entries & {
 
 type LockFile = { readonly wiki: string; readonly files: Readonly<Record<string, string>>; readonly sections: Readonly<Record<string, { readonly text: string; readonly code: Readonly<Record<string, string>> }>> };
 
+export const hasLock = (root: string) => existsSync(join(root, LOCK_FILE));
+
 export const readLock = (root: string): Lock => {
   const file = join(root, LOCK_FILE);
 
-  if (!existsSync(file)) return { wiki: "", files: new Map(), sections: new Map() };
+  if (!hasLock(root)) return { wiki: "", files: new Map(), sections: new Map() };
   try {
     const { wiki, files, sections } = JSON.parse(readFileSync(file, "utf8")) as LockFile;
 

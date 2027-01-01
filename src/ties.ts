@@ -56,6 +56,9 @@ const getOwnName = ({ id }: CodeSymbol) => removeCount(id.split("#")[1] ?? "");
 const simplify = (text: string) => text.replace(/^is(?=\p{Lu})/u, "").toLowerCase().replace(/^(?:the|an?)\s+/, "").replace(/[^\p{L}\p{N}]/gu, "");
 const getLast = (name: string) => name.split(".").at(-1) ?? name;
 
+/** The last key of a setting, such as `@types/bun` in `package.json#devDependencies."@types/bun"`. */
+const getLastKey = (id: string) => /"((?:[^"\\]|\\.)*)"$/.exec(id)?.[1] ?? getLast(id);
+
 const listExternal = ({ external = {} }: Config) => Object.values(external).flat();
 
 const createLookup = (project: Project, code: readonly CodeFile[], api: Api) => {
@@ -402,12 +405,14 @@ const findNumbers = ({ byLiteral, pick, pickNear }: Lookup, prose: string, tied:
     return [...(number >= 100 ? pick(find(number), tied) : number >= 10 ? pickNear(find(number), tied) : []), ...(factor ? pick(find(number * factor), tied) : [])];
   });
 
-/** Finds the settings with a full version that the text gives, such as 5.101.4. Nobody writes one by chance, so it also counts in a part that `wiki.json` leaves out. */
+/** Finds the settings with a full version that the text gives, such as 5.101.4. Nobody writes one by chance, so it also counts in a part that `wiki.json` leaves out. When many packages have it, the ones that the text names come first. */
 const findVersions = ({ byLiteral }: Lookup, text: string): readonly CodeSymbol[] =>
   [...text.matchAll(/(?<![\w.-])v?(\d+\.\d+\.\d+(?:-[\w.]+)?)(?![\w-]|\.\w)/g)].flatMap(([, version = ""]) => {
     const found = [...new Set(["", "^", "~", "==", ">=", "v"].flatMap((sign) => byLiteral.get(`${sign}${version}`) ?? []))].filter(({ isCode }) => !isCode);
 
-    return found.length <= MOST_PLACES ? found : [];
+    const named = found.length > MOST_PLACES ? found.filter(({ id }) => text.includes(getLastKey(id))) : [];
+
+    return named.length > 0 ? named : found;
   });
 
 /** Finds the parts of the API in an example, and the members of them that it uses. */
@@ -493,8 +498,12 @@ export const tieSections = (project: Project, code: readonly CodeFile[], api: Ap
   const exampleFiles = new Set(project.pages.flatMap((page) => page.sections.flatMap(({ examples }) => examples.flatMap(({ file }) => (file ? [file, posix.basename(file)] : [])))));
   const symbols = new Map(lookup.all.map((symbol) => [symbol.id, symbol]));
   const direct = new Map<string, ReadonlyMap<CodeSymbol, string>>();
+  /** The symbols that each section names itself. */
+  const namedBy = new Map<string, ReadonlySet<CodeSymbol>>();
   /** The symbols that a section names. A section that only has a text or a number of a symbol does not describe it, and a value that the code gives to a name of Qt stays a part of its type. */
   const described = new Set<CodeSymbol>();
+  /** The symbols that a marker for a whole file or the words of a title tie to a section. Both say little about one part. */
+  const loose = new Set<CodeSymbol>();
   const free = new Map<string, readonly string[]>();
   /** The files that a section names as a whole. Their parts can change without a change of what the section says, so this only gives a hint. */
   const mentioned = new Map<string, ReadonlySet<string>>();
@@ -527,7 +536,10 @@ export const tieSections = (project: Project, code: readonly CodeFile[], api: Ap
       const found = parts.length > 0 ? parts : files.length > 0 ? files.flatMap((file) => file.symbols.filter((symbol) => lookup.isIgnored(file.path) || !lookup.isIgnoredPart(symbol))) : (lookup.byName.get(mark) ?? []);
 
       if (found.length === 0) problems.push(`${section.key}: the marker names ${mark}, and the code has no such file or name`);
-      add(found, "a marker");
+      const isWhole = parts.length === 0 && files.length > 0;
+
+      add(found, "a marker", () => !isWhole);
+      if (isWhole) for (const symbol of found) loose.add(symbol);
     }
     for (const { name, token } of section.blocks) {
       const entry = lookup.entries.get(name);
@@ -541,11 +553,23 @@ export const tieSections = (project: Project, code: readonly CodeFile[], api: Ap
 
     // A marker decides. The names in the section are still compared with the code, and they add nothing.
     const isOutside = section.marks?.includes("none") ?? false;
-    const marked = section.marks?.some((mark) => mark !== "none") ? new Map(reasons) : null;
+    const isMarked = section.marks?.some((mark) => mark !== "none") ?? false;
+
+    // A marker cannot know that a text gives the version of another part.
+    if (!isOutside) add(findVersions(lookup, `${section.prose} ${section.codes.join(" ")}`), "a version in the text", () => false);
+
+    const marked = isMarked ? new Map(reasons) : null;
     const title = section.path.length > 1 ? readTitle(section.path.at(-1) ?? "") : "";
     const titled = lookup.entries.get(title);
 
-    add([...(titled ? lookup.listEntry(titled) : []), ...(section.path.length > 1 ? lookup.listTitled(section.path.at(-1) ?? "") : [])], "its title");
+    if (titled) add(lookup.listEntry(titled), "its title");
+    // A title such as `Requests` can have the word of some code by chance.
+    if (section.path.length > 1) {
+      const found = lookup.listTitled(section.path.at(-1) ?? "");
+
+      add(found, "its title", () => false);
+      if (!isMarked && !isOutside) for (const symbol of found) loose.add(symbol);
+    }
     for (const { language, code: text } of section.examples) {
       if (!isShell(language)) add(findUsed(lookup, text), "an example");
       if (isShell(language) || /^ya?ml$/.test(language)) {
@@ -594,12 +618,7 @@ export const tieSections = (project: Project, code: readonly CodeFile[], api: Ap
         add(found.symbols, `\`${text}\``, isNamed);
       }
     }
-    if (!isOutside) {
-      const words = `${section.prose} ${section.codes.join(" ")}`;
-
-      add(findNumbers(lookup, words, tied), "a number in the text", () => false);
-      add(findVersions(lookup, words), "a version in the text", () => false);
-    }
+    if (!isOutside) add(findNumbers(lookup, `${section.prose} ${section.codes.join(" ")}`, tied), "a number in the text", () => false);
 
     if (!isLayout && tied.size === 0 && section.marks === null && section.text.trim() !== "") {
       problems.push(`${section.key} names no code, so nothing tells when it is out of date. Add <!-- code: a file or a name -->, or <!-- code: none -->.`);
@@ -609,6 +628,7 @@ export const tieSections = (project: Project, code: readonly CodeFile[], api: Ap
     const own = marked ?? (isOutside ? new Map<CodeSymbol, string>() : reasons);
 
     direct.set(section.key, own);
+    namedBy.set(section.key, named);
     for (const symbol of own.keys()) if (named.has(symbol)) described.add(symbol);
     free.set(section.key, unclear);
     mentioned.set(section.key, whole);
@@ -628,17 +648,24 @@ export const tieSections = (project: Project, code: readonly CodeFile[], api: Ap
   const placed = new Set(described);
   const all = new Map<string, ReadonlyMap<CodeSymbol, string>>();
 
-  /** A section is also about the code behind it that no section describes. A change there can change what the section says. */
+  /**
+   * A section is also about the code behind it that no section describes. A change there can change what the section says.
+   * Loose code already has a section, so it only comes to the sections that name the code in front of it, and it brings nothing else.
+   */
   const addBehind = (key: string, from: ReadonlyMap<CodeSymbol, string>) => {
     const found = new Map([...from, ...(all.get(key) ?? [])]);
     const queue = [...from.keys()];
+    const near = new Set(queue.filter((symbol) => namedBy.get(key)?.has(symbol)));
 
     for (let symbol = queue.pop(); symbol; symbol = queue.pop()) {
       for (const other of findReferences(symbol)) {
         if (found.has(other) || described.has(other)) continue;
+        if (loose.has(other) && !near.has(symbol)) continue;
         found.set(other, `used by ${symbol.name}`);
         covered.add(other);
         placed.add(other);
+        if (loose.has(other)) continue;
+        if (near.has(symbol)) near.add(other);
         queue.push(other);
       }
     }

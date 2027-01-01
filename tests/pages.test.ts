@@ -166,6 +166,13 @@ test.each([
   "<!-- code : a -->\n",
   "<!-- code: -->\n",
   "<!-- api Options -->\n",
+  "<!-- also-code: a -->\n",
+  "<!-- also cdoe: a -->\n",
+  "<!-- also_code: a -->\n",
+  "<!-- alsocode: a -->\n",
+  "<!-- cod: a -->\n",
+  "<!-- code = a -->\n",
+  "<!-- also code a, b -->\n",
   "<!-- code: a\n",
 ])("no marker is skipped: %j", (text) => {
   expect(() => readPage("Home", text)).toThrow("is not a marker");
@@ -173,6 +180,21 @@ test.each([
 
 test.each(["<!-- code: none, a -->\n", "<!-- code: none -->\n\n<!-- also code: a -->\n", "<!-- also code: none -->\n"])("none stands alone: %j", (text) => {
   expect(() => readPage("Home", text)).toThrow("none");
+});
+
+test.each(["<!-- Code sample for the docs -->\n", "<!-- TODO: write more -->\n", "<!-- note: the code is old -->\n", "<!-- codename one -->\n"])("a comment is no marker: %j", (text) => {
+  expect(readPage("Home", text).sections[0]?.marks).toBe(null);
+});
+
+test("a script that makes the package uses no file that wiki.json ignores", () => {
+  change("package.json", '"wind:all"', '"build":"bun run bundle","bundle":"bun tools/build.ts --config settings.json","try":"bun tools/try.ts","wind:all"');
+  for (const path of ["tools/build.ts", "tools/try.ts"]) write(path, "export {};\n");
+  write("settings.json", "{}\n");
+  change("wiki.json", '"tests"', '"tests","tools","settings.json"');
+
+  const problems = listProblems(read()).filter((problem) => problem.includes("to make what users get"));
+
+  expect(problems).toEqual([expect.stringContaining("wiki.json ignores tools/build.ts, and the script bundle"), expect.stringContaining("wiki.json ignores settings.json, and the script bundle")]);
 });
 
 test("a marker in code is only text", () => {

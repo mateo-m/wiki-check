@@ -151,3 +151,42 @@ describe("a rule that the page says with other words than the code", () => {
     expect(listKeys()).toEqual(["Types#time"]);
   });
 });
+
+describe("code that one section has only through a whole file or a title", () => {
+  const listAbout = (id: string) => {
+    const { sections } = read().ties;
+
+    return [...sections].filter(([, tied]) => tied.has(id)).map(([key]) => key);
+  };
+
+  test("also belongs to the section that names the code in front of it", () => {
+    change(".wiki/Home.md", "package.json, qml/qmldir", "package.json, qml/qmldir, src/limit.ts");
+    expect(listAbout("src/limit.ts#LIMIT")).toEqual(["Home", "Library#createclock"]);
+  });
+
+  test("keeps that section when a title has the same word by chance", () => {
+    change(".wiki/Home.md", "## Licence\n\n<!-- code: none -->", "## Limit");
+    expect(listAbout("src/limit.ts#LIMIT")).toEqual(["Home#limit", "Library#createclock"]);
+  });
+
+  test("brings nothing else with it", () => {
+    change("src/limit.ts", "24", "HOURS");
+    write("src/limit.ts", `${readText("src/limit.ts")}const HOURS = 24;\n`);
+    change(".wiki/Home.md", "package.json, qml/qmldir", "package.json, qml/qmldir, src/limit.ts");
+    expect(listAbout("src/limit.ts#HOURS")).toEqual(["Home"]);
+  });
+
+  test("belongs only to a section that names it", () => {
+    change(".wiki/Home.md", "package.json, qml/qmldir", "package.json, qml/qmldir, src/limit.ts#LIMIT");
+    expect(listAbout("src/limit.ts#LIMIT")).toEqual(["Home"]);
+  });
+});
+
+test("a version in the text counts next to a marker too", () => {
+  write(".github/workflows/ci.yml", "jobs:\n  check:\n    steps:\n      - uses: a/b@v1\n        with:\n          bun-version: 1.4.5\n");
+  change(".wiki/Home.md", "package.json, qml/qmldir", "package.json, qml/qmldir, .github/workflows/ci.yml");
+  change(".wiki/Types.md", "## Time", "## Tests\n\n<!-- code: qml/Hand.qml#length -->\n\nThe tests run on Bun 1.4.5.\n\n## Time");
+  acceptAll();
+  write(".github/workflows/ci.yml", readText(".github/workflows/ci.yml").replace("1.4.5", "1.4.6"));
+  expect(listKeys()).toEqual(["Home", "Types#tests"]);
+});

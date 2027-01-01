@@ -145,20 +145,21 @@ const listDirectives = (text: string) => {
   return found;
 };
 
-/** A comment that changes the program, such as `@jsx h` or `#!/usr/bin/env node`. TypeScript reads them only in front of the code. */
-const listInstructions = (text: string, start: number): readonly Piece[] => {
-  const shebang = start === 0 ? (ts.getShebang(text)?.length ?? 0) : 0;
-  const comments = (ts.getLeadingCommentRanges(text, Math.max(start, shebang)) ?? []).filter(({ pos, end }) => /@(?:jsx|ts-)|^\/\/\/\s*</.test(text.slice(pos, end)));
+/** A comment that changes the program, or what a compiler or a bundler makes of it, such as `@jsx h`, `@__PURE__` or a license that stays in the bundle. */
+const INSTRUCTION = /[@#]__\w+__|(?:^|\n)[\s/*]*@(?:ts-|vite-|internal)|^\/\*[^]*@jsx|@(?:preserve|license|cc_on)|\b(?:webpack|turbopack)[A-Z]\w*\s*:|^\/\*!|^\/\/\/\s*<|^\/\/[#@]\s*source\w+=/;
+/** A bundler reads these in front of a call, so they are a part of it. */
+const CALL_INSTRUCTION = /[@#]__\w+__/;
 
-  return [...(shebang > 0 ? [{ start: 0, end: shebang, before: "" }] : []), ...comments.map(({ pos, end }) => ({ start: pos, end, before: "\n" }))];
-};
+/** Finds the comments with instructions in the space between two parts of the code. */
+const listInstructions = (text: string, from: number, to: number, pattern = INSTRUCTION) =>
+  [...text.slice(from, to).matchAll(/\/\*[^]*?\*\/|\/\/[^\n\r\u2028\u2029]*/g)].filter(([comment]) => pattern.test(comment)).map(({ 0: comment, index }) => ({ start: from + index, end: from + index + comment.length }));
 
 const parseScript = (path: string, text: string) => {
   const directives = listDirectives(text);
   const last = directives.at(-1)?.end ?? 0;
+  const shebang = last === 0 ? (ts.getShebang(text)?.length ?? 0) : 0;
 
-  // Only the directives are a part of the file. An instruction counts as what is between the parts.
-  return { directives, pieces: [...directives, ...listInstructions(text, last)], source: ts.createSourceFile(path, `${" ".repeat(last)}${text.slice(last)}`, ts.ScriptTarget.ESNext, true, /\.[jt]sx$/.test(path) ? ts.ScriptKind.TSX : ts.ScriptKind.TS) };
+  return { directives, pieces: [...directives, ...(shebang > 0 ? [{ start: 0, end: shebang, before: "" }] : [])], source: ts.createSourceFile(path, `${" ".repeat(last)}${text.slice(last)}`, ts.ScriptTarget.ESNext, true, /\.[jt]sx$/.test(path) ? ts.ScriptKind.TSX : ts.ScriptKind.TS) };
 };
 
 const hasMistake = (source: ts.SourceFile) => (source as unknown as { readonly parseDiagnostics: readonly unknown[] }).parseDiagnostics.length > 0;
@@ -203,7 +204,7 @@ const readScript = (file: SourceFile): CodeFile => {
   const places: (Omit<Draft, "words" | "literals"> & { /** Such as `export { default as Timer }`. */ readonly isDefaultAgain?: boolean })[] = [];
   const passes: string[] = [];
   const rest: [number, number][] = directives.map(({ start, end }) => [start, end]);
-  const getSpan = (node: ts.Node) => [node.getStart(source), node.end] as const;
+  const getSpan = (node: ts.Node) => [listInstructions(source.text, node.pos, node.getStart(source), CALL_INSTRUCTION)[0]?.start ?? node.getStart(source), node.end] as const;
 
   const add = (name: string, node: ts.Node, more: Partial<(typeof places)[number]> = {}) => {
     const unique = createName(name);
@@ -263,15 +264,20 @@ const readScript = (file: SourceFile): CodeFile => {
   return { path, uses: listUses(tokens), passes, ...splitFile(file, drafts, layout) };
 };
 
-/** A node with its kind and the number of its parts, and the text of a node without parts. Two scripts with the same list are the same program. */
+/** A node with its kind and the number of its parts, and the text of a node without parts, with the instructions between them. Two scripts with the same list are the same program. */
 const listTree = (source: ts.SourceFile): readonly string[] => {
   const tree: string[] = [];
+  let position = ts.getShebang(source.text)?.length ?? 0;
 
   const visit = (node: ts.Node) => {
     if (isComment(node)) return;
 
     const children = node.getChildren(source);
 
+    if (children.length === 0) {
+      tree.push(...listInstructions(source.text, position, getLeafStart(node, source)).map(({ start, end }) => source.text.slice(start, end)));
+      position = Math.max(position, node.end);
+    }
     tree.push(children.length === 0 ? `${node.kind} ${getLeafText(node, source)}` : `${node.kind}:${children.length}`);
     children.forEach(visit);
   };
@@ -300,6 +306,9 @@ const getLeafText = (node: ts.Node, source: ts.SourceFile) => source.text.slice(
 const listPieces = (source: ts.SourceFile, first: readonly Piece[] = []): readonly Piece[] => {
   const pieces = [...first];
   const ends = new Set(first.map(({ end }) => end));
+  let position = first.at(-1)?.end ?? 0;
+
+  const add = (start: number, end: number) => pieces.push({ start, end, before: pieces.length === 0 ? "" : ends.has(pieces.at(-1)?.end ?? 0) ? "\n" : " " });
 
   const visit = (node: ts.Node) => {
     if (isComment(node)) return;
@@ -315,7 +324,13 @@ const listPieces = (source: ts.SourceFile, first: readonly Piece[] = []): readon
 
     const start = getLeafStart(node, source);
 
-    if (node.end > start) pieces.push({ start, end: node.end, before: pieces.length === 0 ? "" : ends.has(pieces.at(-1)?.end ?? 0) ? "\n" : " " });
+    for (const comment of listInstructions(source.text, position, start)) {
+      add(comment.start, comment.end);
+      // Such a comment can go up to the end of its line, and an instruction for the next line stays in front of it.
+      ends.add(comment.end);
+    }
+    if (node.end > start) add(start, node.end);
+    position = Math.max(position, node.end);
   };
 
   visit(source);

@@ -257,9 +257,10 @@ const checkQml = async (examples: readonly Located[], folder: string, { root, co
 
     if (place && message) return explain(message).map((mistake) => `${place}: ${mistake}`);
 
-    const [, tag, warning] = /^QWARN\s*:\s*\S*?test_example\((.+?)\) (?:file:\S+ )?(.*(?:Error:|Unable to assign|Cannot |is not a function|depends on non-NOTIFYable|was not initialized).*)$/.exec(line) ?? [];
+    const [, tag, source = "", warning] = /^QWARN\s*:\s*\S*?test_example\((.+?)\) (?:(file:\S+?):\d+(?::\d+)?: )?(.*(?:Error:|Unable to assign|Cannot |is not a function|depends on non-NOTIFYable|was not initialized).*)$/.exec(line) ?? [];
 
-    return tag && warning ? [`${tag}: ${warning}`] : [];
+    // A timer of one example can go off while the next one runs.
+    return tag && warning ? [`${places.get(source) ?? tag}: ${warning}`] : [];
   });
   const passed = Number(/(\d+) passed/.exec(output)?.[1] ?? 0);
 

@@ -156,6 +156,31 @@ const findTypeOnly = (program: ts.Program, place: string, names: readonly string
   return new Set(mistakes.map(({ start = 0 }) => names[text.slice(0, start).split("\n").length - 2] ?? ""));
 };
 
+/** The type without `undefined` as one of its choices. What a function returns is no choice of the type. */
+const leaveUndefined = (type: ts.TypeNode): ts.TypeNode => {
+  if (!ts.isUnionTypeNode(type)) return type;
+
+  const left = type.types.filter(({ kind }) => kind !== ts.SyntaxKind.UndefinedKeyword);
+  const [only] = left;
+
+  // A function needs its brackets only next to another type.
+  return left.length === type.types.length || !only ? type : left.length > 1 ? ts.factory.createUnionTypeNode(left) : ts.isParenthesizedTypeNode(only) ? only.type : only;
+};
+
+/** The sign `?` of a field or a parameter already says that it can be `undefined`. */
+const removeUndefined: ts.TransformerFactory<ts.TypeNode> = (context) => (root) => {
+  const visit = (node: ts.Node): ts.Node => {
+    const inner = ts.visitEachChild(node, visit, context);
+
+    if (ts.isPropertySignature(inner) && inner.questionToken && inner.type) return ts.factory.updatePropertySignature(inner, inner.modifiers, inner.name, inner.questionToken, leaveUndefined(inner.type));
+    if (ts.isParameter(inner) && inner.questionToken && inner.type) return ts.factory.updateParameterDeclaration(inner, inner.modifiers, inner.dotDotDotToken, inner.name, inner.questionToken, leaveUndefined(inner.type), inner.initializer);
+
+    return inner;
+  };
+
+  return visit(root) as ts.TypeNode;
+};
+
 /** The exports of a TypeScript file, and the types that they name. */
 const readExports = (files: Files, root: string, path: string): readonly Entry[] => {
   getFile(files, path);
@@ -208,7 +233,9 @@ const readExports = (files: Files, root: string, path: string): readonly Entry[]
     // `Box<number>` has the field `data: T`, and it is a number there.
     if (!isSameType(checker.getTypeFromTypeNode(declaration.type), checker.getTypeOfSymbolAtLocation(field, source))) return undefined;
 
-    return printer.printNode(ts.EmitHint.Unspecified, declaration.type, declaration.getSourceFile()).replaceAll(/[,;] \}/g, " }").replace(/^\s*\|\s*/, "").replace(isOptional ? /\s*\| undefined$/ : /$^/, "").replaceAll(" | undefined", (part, at: number, whole: string) => (/\?: [^;]*$/.test(whole.slice(0, at)) ? "" : part));
+    const { transformed: [written = declaration.type] } = ts.transform(declaration.type, [removeUndefined]);
+
+    return printer.printNode(ts.EmitHint.Unspecified, isOptional ? leaveUndefined(written) : written, declaration.getSourceFile()).replaceAll(/[,;] \}/g, " }").replace(/^\s*\|\s*/, "");
   };
 
   /** Users cannot reach the private members of a class. */

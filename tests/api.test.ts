@@ -46,6 +46,15 @@ test.each(["private constructor() {}", "protected constructor() {}"])("nobody ca
   expect(showAll({ "index.ts": `export class Clock { ${text} static make() { return new Clock(); } }` }).Clock).toBe("Clock.make `() => Clock`");
 });
 
+test.each([
+  ["() => number | undefined", "() => number | undefined"],
+  ["(() => number) | undefined", "() => number"],
+  ["string | undefined | number", "string | number"],
+  ["{ c?: string | undefined; d: string | undefined }", "{ c?: string; d: string | undefined; }"],
+])("an optional field of the type %s", (type, shown) => {
+  expect(showAll({ "index.ts": `export type A = { b?: ${type} };` }).A).toBe(`b \`${shown}\`, optional`);
+});
+
 test("a constructor can take a function", () => {
   expect(showAll({ "index.ts": "export class Clock { constructor(run: (zone: string) => void) {} }" }).Clock).toBe("new Clock(run: (zone: string) => void)");
 });
