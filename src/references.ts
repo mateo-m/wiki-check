@@ -61,6 +61,17 @@ const listNames = (symbol: CodeSymbol): readonly string[] => {
   return LIST.test(name) ? (name.match(/[\p{L}_$][\p{L}\p{N}_$]*/gu) ?? []) : [getLast(name) || getStem(symbol.file)];
 };
 
+const declared = new WeakMap<CodeFile, ReadonlyMap<string, readonly CodeSymbol[]>>();
+
+/** The eval asks this again after each change, and nearly all files are still the same. */
+const findDeclared = (file: CodeFile, name: string) => {
+  const names = declared.get(file) ?? group(file.symbols.filter(({ isDeclared }) => isDeclared), (symbol) => [getOwnName(symbol)]);
+
+  declared.set(file, names);
+
+  return names.get(name) ?? [];
+};
+
 /** Only the root of a QML file has names that other files can use. */
 const isShared = (symbol: CodeSymbol) => !getOwnName(symbol).includes(".");
 
@@ -86,14 +97,14 @@ export const createReferences = (code: readonly CodeFile[]): References => {
 
   /** A member of a type can come from the type that it extends. */
   const findInType = (type: string, name: string, own: CodeFile): readonly CodeSymbol[] => {
-    const inside = own.symbols.filter((symbol) => symbol.isDeclared && getOwnName(symbol) === (name === "" ? type : `${type}.${name}`));
+    const inside = findDeclared(own, name === "" ? type : `${type}.${name}`);
 
     if (inside.length > 0) return inside;
 
     const seen = new Set<CodeFile>();
 
     for (let next = types.get(type) ?? []; next.length > 0; next = next.flatMap(({ base = "" }) => types.get(base) ?? []).filter((file) => !seen.has(file))) {
-      const found = next.flatMap(({ path, symbols }) => symbols.filter((symbol) => symbol.isDeclared && getOwnName(symbol) === name && (name !== "" || symbol.id === path)));
+      const found = next.flatMap((file) => findDeclared(file, name).filter(({ id }) => name !== "" || id === file.path));
 
       if (found.length > 0) return found;
       for (const file of next) seen.add(file);

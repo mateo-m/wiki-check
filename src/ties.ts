@@ -45,7 +45,8 @@ const getLastKey = (id: string) => /"((?:[^"\\]|\\.)*)"$/.exec(id)?.[1] ?? getLa
 const listExternal = ({ external = {} }: Config) => Object.values(external).flat();
 
 const createLookup = (project: Project, code: readonly CodeFile[], api: Api) => {
-  const isIgnored = (path: string) => project.config.ignore?.some((pattern) => matchPath(path, pattern)) ?? false;
+  const ignoredPaths = new Set(code.map(({ path }) => path).filter((path) => project.config.ignore?.some((pattern) => matchPath(path, pattern))));
+  const isIgnored = (path: string) => ignoredPaths.has(path);
   const all = code.flatMap(({ symbols }) => symbols);
   const isIgnoredPart = ({ id, file }: CodeSymbol) => isIgnored(file) || (project.config.ignore?.some((pattern) => matchPart(id, pattern)) ?? false);
   const ignored = new Set(all.filter(isIgnoredPart));
