@@ -47,19 +47,16 @@ export type Piece = {
   readonly end: number;
   /** What stands before it instead of the space. */
   readonly before: string;
-  /** Leaves out the piece itself, such as the last comma of a list. */
-  readonly isDropped?: boolean;
 };
 
-const COMMENT_OR_SPACE = /\/\*[^]*?\*\/|\/\/[^\n]*|\s+/g;
+const COMMENT_OR_SPACE = /\/\*[^]*?\*\/|\/\/[^\n\r\u2028\u2029]*|\s+/g;
 
 /** The comments and the space of a file, as edits that leave them out. Something else between two pieces stays, so no reader can lose it. */
 export const listLayout = (text: string, pieces: readonly Piece[]): readonly Edit[] => {
   let position = 0;
 
-  return [...pieces, { start: text.length, end: text.length, before: "" }].map(({ start, end, before, isDropped = false }) => {
-    const gap = text.slice(position, start).replace(COMMENT_OR_SPACE, "");
-    const edit = { start: position, end: isDropped ? end : start, text: isDropped ? gap : `${gap}${before}` };
+  return [...pieces, { start: text.length, end: text.length, before: "" }].map(({ start, end, before }) => {
+    const edit = { start: position, end: start, text: `${text.slice(position, start).replace(COMMENT_OR_SPACE, "")}${before}` };
 
     position = end;
 

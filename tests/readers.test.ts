@@ -46,6 +46,17 @@ describe("the hash of a file", () => {
     ["a text in YAML that looks like a comment", "a.yml", "a: |\n  # x\n  b\n", "a: |\n  b\n"],
     ["the space in a text file", "a.txt", "OK\n", " OK \n"],
     ["the settings of the check", "wiki.json", "{}", '{"ignore":[]}'],
+    ["a comma after the last parameter of a type", "a.tsx", "const a = <T,>(b: T) => b;", "const a = <T>(b: T) => b;</T>;"],
+    ["an empty place at the end of a pattern", "a.ts", "const [a,,] = b;", "const [a,] = b;"],
+    ["code behind another line end", "a.js", "a(); // one\u2028b(1);", "a(); // one\u2028b(2);"],
+    ["code behind an old line end", "a.js", "a(); // one\rb(1);", "a(); // one\rb(2);"],
+    ["code behind another line end in QML", "A.qml", "Item { a: 1 // one\u2029 b: 1\n}", "Item { a: 1 // one\u2029 b: 2\n}"],
+    ["a pattern behind a block in QML", "A.qml", 'Item { function f() { if (a) {} /"/.test(b); g("/*x*/") } }', 'Item { function f() { if (a) {} /"/.test(b); g("/*y*/") } }'],
+    ["a text after a division of a counter", "A.qml", 'Item { a: b++ / 2; c: "/ //x" }', 'Item { a: b++ / 2; c: "/ //y" }'],
+    ["a text after a division of a name that is a keyword", "A.qml", 'Item { a: b.in / 2; c: "/ //x" }', 'Item { a: b.in / 2; c: "/ //y" }'],
+    ["a pattern in a template in QML", "A.qml", 'Item { a: `${ (() => { {} /"/.test(b); return "//x" })() }` }', 'Item { a: `${ (() => { {} /"/.test(b); return "//y" })() }` }'],
+    ["the name of a file in .import", "a.js", '.import "a b.js" as A\n', '.import "ab.js" as A\n'],
+    ["a last comma that makes a tuple in Python", "a.py", "a = (1,)\n", "a = (1)\n"],
     ["a module that only loads", "a.ts", "", 'import {} from "./b.js";'],
   ])("changes with %s", (_name, path, before, after) => {
     expect(hashesOf(path, after)).not.toEqual(hashesOf(path, before));
@@ -53,7 +64,7 @@ describe("the hash of a file", () => {
 
   test.each<[string, string, string, string]>([
     ["other line ends", "a.ts", "const a = () => {\n  b();\n};\n", "const a = () => {\r\n  b();\r\n};\r\n"],
-    ["a trailing comma", "a.ts", "call(a, b);", "call(\n  a,\n  b,\n);"],
+    ["a comment before .pragma", "a.js", "// one\n.pragma library\nvar a = 1;", ".pragma library\n\nvar a = 1;"],
     ["spaces", "a.ts", "const a=f(1,2)+`${ b+c }`", "const a = f(1, 2) + `${b + c}`"],
     ["empty lines", "a.ts", "class A { a\n b = 1 }", "class A {\n  a\n\n  b = 1\n}"],
     ["spaces in QML", "A.qml", "Item { a: 1+2; b: 3 }", "Item { a: 1 + 2; b:3 }"],
@@ -126,7 +137,7 @@ export enum Kind { Day = 1, Night = 2 }
 `,
   "qml/qmldir": "Hand 1.0 Hand.qml\n",
   "qml/Hand.qml": 'import QtQuick 2.15\nItem {\n    enum Side { Left, Right }\n    property string label: "a  b"\n    signal fired(int count)\n}\n',
-  ".wiki/Home.md": "```qml\nItem { Timer { interval: 100; running: true; onTriggered: missingObject.fire() } }\n```\n\n```js\nfunction load() { return new MissingHttp(); }\n```\n",
+  ".wiki/Home.md": "```qml\n// Such as Item {\nItem { Timer { interval: 100; running: true; onTriggered: missingObject.fire() } }\n```\n\n```js\nfunction load() { return new MissingHttp(); }\n```\n",
   ".wiki/Files.md": 'Save this as `math.ts`:\n\n```ts\nexport const twice = (n: number) => n * 2;\n```\n\nThen `run.ts`:\n\n```ts\nimport { twice } from "./math.js";\n\ntwice(3);\n```\n',
 };
 
@@ -151,7 +162,7 @@ describe("a project", () => {
   afterAll(() => rmSync(root, { recursive: true, force: true }));
 
   test("keeps `undefined` in the type of a required field", () => {
-    expect(find("Options")?.members.map(({ label, type }) => [label, type])).toEqual([["value", "`string \\| undefined`"], ["zone", "`string`, optional"]]);
+    expect(find("Options")?.members.map(({ label, type }) => [label, type])).toEqual([["value", "`string | undefined`"], ["zone", "`string`, optional"]]);
   });
 
   test("names an export by each of its names", () => {

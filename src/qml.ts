@@ -26,8 +26,8 @@ const WORD = /^[\p{L}_$]/u;
 const GOES_ON = /^(?:[-+*/%&|^!~<>=?:.,]+|instanceof|in|typeof|new|void|return)$/;
 const CONTINUES = /^(?:[-*/%&|^<>=?:.,]+|\+|instanceof|in|else|catch|finally)$/;
 
-export const parseQml = (text: string): { readonly header: readonly Token[]; readonly root: QmlObject | null; readonly tokens: readonly Token[]; /** `false` when a part is no QML that this reader knows. */ readonly isRight: boolean } => {
-  const tokens = tokenize(text, true);
+export const parseQml = (text: string): { readonly header: readonly Token[]; readonly root: QmlObject | null; readonly tokens: readonly Token[]; /** `false` when a part is no QML that this reader knows. */ readonly isRight: boolean; /** `true` when a comment could be code, or the other way around. */ readonly isUnclear: boolean } => {
+  const { tokens, isUnclear } = tokenize(text, true);
   let position = 0;
   let isRight = true;
 
@@ -235,11 +235,11 @@ export const parseQml = (text: string): { readonly header: readonly Token[]; rea
 
   const before = tokens.slice(0, position);
 
-  if (position >= tokens.length) return { header: before, root: null, tokens, isRight };
+  if (position >= tokens.length) return { header: before, root: null, tokens, isRight, isUnclear };
 
   const { head, target: _, ...root } = readObject();
 
-  return { header: [...before, ...head, ...tokens.slice(position)], root, tokens, isRight };
+  return { header: [...before, ...head, ...tokens.slice(position)], root, tokens, isRight, isUnclear };
 };
 
 const splitParameters = (tokens: readonly Token[]): readonly (readonly Token[])[] => {

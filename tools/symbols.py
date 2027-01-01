@@ -59,7 +59,21 @@ def list_layout(text, places):
             depth += 1
         if name not in ("NL", "NEWLINE", "INDENT", "DEDENT", "COMMENT"):
             end = places.starts[token.end[0] - 1] + token.end[1]
-    return [[places.count(start), places.count(stop), new] for start, stop, new in found if stop > start or new]
+    return [[start, stop, new] for start, stop, new in found if stop > start or new]
+
+
+def keep_same(text, tree, layout, places):
+    """Our own idea of what means nothing can be wrong. Python then sees another program, and all the text counts."""
+    pieces, position = [], 0
+    for start, stop, new in layout:
+        pieces += [text[position:start], new]
+        position = stop
+    try:
+        if ast.dump(ast.parse("".join([*pieces, text[position:]]))) != ast.dump(tree):
+            return []
+    except SyntaxError:
+        return []
+    return [[places.count(start), places.count(stop), new] for start, stop, new in layout]
 
 
 def list_docstrings(tree):
@@ -134,7 +148,7 @@ def list_drafts(text):
         if name not in words and name not in counts and getattr(node, "module", "") != "__future__":
             drafts.append({"name": name, "spans": [], "origin": source, "words": [source.split(":")[1].split(".")[-1]], "literals": []})
     uses = {part for source, _ in imports.values() for part in source.replace(":", ".").split(".") if part}
-    return {"uses": sorted(uses), "drafts": drafts, "layout": list_layout(text, places)}
+    return {"uses": sorted(uses), "drafts": drafts, "layout": keep_same(text, tree, list_layout(text, places), places)}
 
 
 def read(text):

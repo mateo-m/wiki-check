@@ -46,6 +46,10 @@ test.each(["private constructor() {}", "protected constructor() {}"])("nobody ca
   expect(showAll({ "index.ts": `export class Clock { ${text} static make() { return new Clock(); } }` }).Clock).toBe("Clock.make `() => Clock`");
 });
 
+test("a constructor can take a function", () => {
+  expect(showAll({ "index.ts": "export class Clock { constructor(run: (zone: string) => void) {} }" }).Clock).toBe("new Clock(run: (zone: string) => void)");
+});
+
 test("nobody can make an abstract class, but what extends it", () => {
   const { Base, Clock } = showAll({ "index.ts": "export abstract class Base { constructor(zone: string) {} name = 1; }\nexport class Clock extends Base {}" });
 

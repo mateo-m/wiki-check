@@ -1,14 +1,13 @@
 import { posix } from "node:path";
 import type { Tokens } from "marked";
 
-import { type Api, type Entry, type Member } from "./api.js";
+import { type Api, type Entry, type Member, createFence, showCode } from "./api.js";
 import { type ApiBlock, GENERATED, type Page } from "./pages.js";
 import { type Project, matchPath } from "./project.js";
 
 type Column = "name" | "type" | "default" | "free";
 type Update = { readonly raw: string; readonly problems: readonly string[] };
 
-const FENCE = "```";
 const FOREIGN_PAGES = /\.(?:markdown|mdown|mkdn?|mdx|asciidoc|adoc|textile|rst|org|creole|mediawiki|wiki|pod|rdoc)$/i;
 
 const readColumn = (title: string, index: number): Column => {
@@ -21,10 +20,13 @@ const readColumn = (title: string, index: number): Column => {
 /** The titles that say which kind of member the rows have. */
 const KIND_TITLES: ReadonlyMap<string, Member["kind"]> = new Map([["property", "property"], ["method", "method"], ["function", "method"], ["signal", "signal"], ["event", "signal"], ["enum", "enum"]]);
 
+/** A cell of a table has one line, and a bar would end it. The reader of a page takes the signs away again. */
+const escapeCell = (text: string) => text.replaceAll("|", "\\|").replace(/\s*\n\s*/g, " ");
+
 const createRow = (cells: readonly string[]) => `|${cells.map((cell) => (cell === "" ? " " : ` ${cell} `)).join("|")}|`;
 
 /** The name in the first cell of a row, such as `send` for `` `send(x, y)` ``. */
-const readRowName = (cell: string) => /^`?([\w$.-]+)/.exec(cell)?.[1] ?? cell;
+const readRowName = (cell: string) => /^`*\s*([\w$.-]+)/.exec(cell)?.[1] ?? cell;
 
 /** The member of each row. Two constructors have the same name, so a row with the whole text of one takes it first. */
 const matchRows = ({ members }: Entry, token: Tokens.Table | null): ReadonlyMap<Tokens.TableCell[], Member> => {
@@ -42,13 +44,13 @@ const matchRows = ({ members }: Entry, token: Tokens.Table | null): ReadonlyMap<
     }
   };
 
-  match(({ label }, cell) => cell === `\`${label}\``);
+  match(({ label }, cell) => cell === showCode(label));
   match(({ name }, cell) => name === readRowName(cell));
 
   return found;
 };
 
-const createCell = (member: Member, column: Column, old: string) => (column === "name" ? `\`${member.label}\`` : column === "type" ? member.type : column === "default" ? member.default : old);
+const createCell = (member: Member, column: Column, old: string) => (column === "name" ? escapeCell(showCode(member.label)) : column === "type" ? escapeCell(member.type) : column === "default" ? escapeCell(member.default) : old);
 
 /** Writes the table again with the names, types and defaults of the code. The other columns stay. */
 const updateTable = (entry: Entry, token: Tokens.Table | null, missing: readonly Member[], isInherited: (name: string) => boolean): Update => {
@@ -82,20 +84,21 @@ const updateTable = (entry: Entry, token: Tokens.Table | null, missing: readonly
   }
 
   const rows = (token?.rows ?? []).flatMap((row) => {
-    const texts = row.map(({ text }) => text.replaceAll("|", "\\|"));
+    const texts = row.map(({ text }) => escapeCell(text));
     const first = row[0]?.text ?? "";
     const member = matches.get(row);
+    let old = 0;
 
     if (!member) {
       const name = readRowName(first);
+      const kept = columns.map((_, index) => (titles[index] === token?.header[old]?.text || index === 0 ? (texts[old++] ?? "") : ""));
 
-      if (isInherited(name)) return [texts];
-      problems.push(entry.members.some((other) => other.name === name || first === `\`${other.label}\``) ? `has ${first} more often than the code` : `has ${first}, and the code does not`);
+      if (isInherited(name)) return [kept];
+      problems.push(entry.members.some((other) => other.name === name || first === showCode(other.label)) ? `has ${first} more often than the code` : `has ${first}, and the code does not`);
 
-      return [];
+      // Only a person can say whether these words belong to another name now.
+      return kept.some((cell, index) => columns[index] === "free" && cell !== "") ? [kept] : [];
     }
-
-    let old = 0;
 
     return [
       columns.map((column, index) => {
@@ -119,7 +122,11 @@ const updateTable = (entry: Entry, token: Tokens.Table | null, missing: readonly
   return { raw: [createRow(titles), createRow(titles.map(() => "---")), ...rows.map(createRow)].join("\n"), problems };
 };
 
-const updateCode = (language: string, code: string): string => `${FENCE}${language} ${GENERATED}\n${code}\n${FENCE}`;
+const updateCode = (language: string, code: string): string => {
+  const fence = createFence(code, 3);
+
+  return `${fence}${language} ${GENERATED}\n${code}\n${fence}`;
+};
 
 const listApiBlocks = (pages: readonly Page[]) => pages.flatMap((page) => page.sections.flatMap((section) => section.blocks.map((block) => ({ page, section, block }))));
 
@@ -133,7 +140,7 @@ export const updatePages = ({ config, pages }: Project, { entries, commands }: A
 
   const replace = (page: Page, block: ApiBlock, raw: string) => {
     // A person wrote the table behind a marker that needs a block of code, so the code goes between them.
-    const isOwn = block.token !== null && !(block.token.type === "table" && raw.startsWith(FENCE));
+    const isOwn = block.token !== null && !(block.token.type === "table" && raw.startsWith("```"));
     const part = isOwn ? block.part : block.marker;
     const parts = texts.get(page.name) ?? [];
     const old = parts[part] ?? "";
@@ -237,11 +244,21 @@ const decodeLink = (text: string) => {
 
 const getWikiAddress = (repository: string) => `https://github.com/${repository}/wiki`;
 
+/** GitHub reads the same address in several forms. */
+const normalizeAddress = (repository: string, link: string) =>
+  link
+    .replace(/^(?:https?:)?\/\/(?:www\.)?(github\.com|raw\.githubusercontent\.com)(?=\/)/i, (_, host: string) => `https://${host.toLowerCase()}`)
+    .replace(new RegExp(`^(https://[a-z.]+/(?:wiki/)?)${escape(repository)}(?=[/?#]|$)`, "i"), (_, start: string) => `${start}${repository}`);
+
 /** The path in the wiki and the anchor of a link, or `null` for a link to another place. */
-const readWikiLink = (repository: string, link: string) => {
+const readWikiLink = (repository: string, address: string) => {
+  const link = normalizeAddress(repository, address);
   const wiki = getWikiAddress(repository);
   const raw = `https://raw.githubusercontent.com/wiki/${repository}`;
-  const base = [wiki, raw].find((address) => link === address || /^[/#?]/.test(link.startsWith(address) ? link.slice(address.length) : ""));
+  const base = [wiki, raw].find((start) => link === start || /^[/#?]/.test(link.startsWith(start) ? link.slice(start.length) : ""));
+
+  // `…/wikis` looks like the wiki, and GitHub has nothing there.
+  if (base === undefined && link.startsWith(wiki)) return { isFull: true, path: link.slice(wiki.lastIndexOf("/")), anchor: undefined };
 
   if (base === undefined && /^(?:[a-z][a-z+.-]*:|\/\/)/i.test(link)) return null;
 
@@ -260,9 +277,27 @@ export const findWikiFile = ({ repository, wikiFiles }: Project, link: string) =
 /** The path in the repository and the anchor of a link to GitHub. */
 const readFileLink = (repository: string, link: string) => {
   const name = escape(repository);
-  const [, path, anchor] = new RegExp(`^https://(?:github\\.com/${name}/(?:blob|tree|raw)|raw\\.githubusercontent\\.com/${name}(?:/refs/heads)?)/main/([^#?]+)(?:\\?[^#]*)?(?:#(.*))?`).exec(link) ?? [];
+  const [, path, anchor] = new RegExp(`^https://(?:github\\.com/${name}/(?:blob|tree|raw|blame|edit)|raw\\.githubusercontent\\.com/${name}(?:/refs/heads)?)/(?:main|HEAD)/([^#?]+)(?:\\?[^#]*)?(?:#(.*))?`).exec(normalizeAddress(repository, link)) ?? [];
 
   return path === undefined ? null : { path, anchor };
+};
+
+const cleanPath = (path: string) => posix.normalize(decodeLink(path)).replace(/^\.\//, "").replace(/\/$/, "");
+
+const LINES = /^L(\d+)(?:C\d+)?(?:-L(\d+)(?:C\d+)?)?$/;
+
+const readLines = (anchor = ""): readonly [number, number] | undefined => {
+  const [, from, to = from] = LINES.exec(anchor) ?? [];
+
+  return from === undefined ? undefined : [Math.min(Number(from), Number(to)), Math.max(Number(from), Number(to))];
+};
+
+/** The file or folder of the repository that a link shows, and its lines. Only README.md can name a file without the whole address. */
+export const readRepositoryLink = ({ repository }: Project, link: string, isReadme: boolean) => {
+  const wiki = readWikiLink(repository, link);
+  const found = readFileLink(repository, link) ?? (isReadme && wiki && !wiki.isFull && wiki.path !== "" ? wiki : null);
+
+  return found && { path: cleanPath(found.path), lines: readLines(found.anchor) };
 };
 
 /** An address of another website can only be tried, and that is no work for this check. */
@@ -274,17 +309,16 @@ export const checkLinks = ({ repository, pages, wikiFiles, paths, files }: Proje
   const findAnchorProblem = (page: Page, anchor: string | undefined) => (anchor === undefined || anchor === "" || page.anchors.has(decodeLink(anchor)) ? null : "no such section");
 
   const findFileProblem = (link: string, anchor: string | undefined) => {
-    const path = posix.normalize(decodeLink(link)).replace(/^\.\//, "").replace(/\/$/, "");
+    const path = cleanPath(link);
     const readme = pages.find(({ name }) => name === "README");
 
     if (path !== "." && !paths.has(path) && !folders.has(path)) return "no such file in the repository";
 
-    const lines = [...(anchor ?? "").matchAll(/(?<=^|-)L(\d+)/g)].map(([, line]) => Number(line));
+    const lines = readLines(anchor);
     const length = files.find((file) => file.path === path)?.text.trimEnd().split("\n").length ?? 0;
 
-    if (lines.some((line) => line < 1 || line > length)) return `the file has ${length} lines`;
-
-    if (lines.length > 0 || !anchor) return null;
+    if (lines) return lines[0] < 1 || lines[1] > length ? `the file ends at line ${length}` : null;
+    if (!anchor) return null;
     if (path === "README.md" && readme) return findAnchorProblem(readme, anchor);
 
     return /\.(?:md|markdown)$/i.test(path) ? null : "a file has only lines, such as #L12";

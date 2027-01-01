@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 import { type Config, readConfig } from "./config.js";
@@ -19,6 +19,8 @@ export type Project = {
   readonly paths: ReadonlySet<string>;
 };
 
+/** The settings of the check. */
+export const CONFIG_FILE = "wiki.json";
 const LAYOUT_PAGES = ["_Sidebar", "_Footer", "_Header"];
 const TEXT_LIMIT = 2_000_000;
 
@@ -43,13 +45,26 @@ export const findLastCommit = (folder: string, path: string) => Bun.spawnSync(["
 export const runGit = (folder: string, ...args: string[]) => readGit(folder, ...args).trim();
 
 // The name of a file can start with a space.
-const listFiles = (folder: string, ...args: string[]) => readGit(folder, "ls-files", "-z", ...args).split("\0").filter((path) => path !== "" && existsSync(join(folder, path)) && statSync(join(folder, path)).isFile());
+const listGitFiles = (folder: string, ...args: string[]) => readGit(folder, "ls-files", "-z", ...args).split("\0").filter((path) => path !== "" && existsSync(join(folder, path)) && statSync(join(folder, path)).isFile());
 
+/** The files that Git has or can get. What Git ignores exists only on this computer. */
+const listFiles = (folder: string): readonly string[] => [...new Set([...listGitFiles(folder, "--cached"), ...listGitFiles(folder, "--others", "--exclude-standard").filter((path) => !path.startsWith(TEMPORARY_FOLDER))])];
+
+/** Two different files never have the same text here. */
 const readText = (path: string) => {
   const bytes = readFileSync(path);
+  const text = bytes.length > TEXT_LIMIT || bytes.includes(0) ? null : decode(bytes);
 
   // An image or a very large file has no names to find, and a change of it still counts.
-  return bytes.length > TEXT_LIMIT || bytes.includes(0) ? `binary ${createHashOf(bytes)}` : bytes.toString("utf8");
+  return text ?? `binary ${createHashOf(bytes)}`;
+};
+
+const decode = (bytes: Uint8Array) => {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return null;
+  }
 };
 
 const readRepositoryName = (url: string) => /(?:^|[/:])([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(url)?.[1];
@@ -100,14 +115,11 @@ export const readProject = (root: string, wikiFolder: string): Project => {
   if (!existsSync(join(wikiFolder, ".git"))) throw new Error(`There is no wiki in ${wikiFolder}. Clone git@github.com:${repository}.wiki.git there.`);
   checkOrigin(wikiFolder, repository);
 
-  const wikiFiles = readdirSync(wikiFolder, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile())
-    .map((entry) => join(entry.parentPath, entry.name).slice(wikiFolder.length + 1).replaceAll("\\", "/"))
-    .filter((path) => !/^\.git(?:$|\/)/.test(path) && !path.startsWith(TEMPORARY_FOLDER));
-  const paths = listFiles(root, "--cached", "--others", "--exclude-standard").filter((path) => !path.startsWith(TEMPORARY_FOLDER));
+  const wikiFiles = listFiles(wikiFolder);
+  const paths = listFiles(root);
 
   return {
-    ...{ root, wikiFolder, config: readConfig(readFileSync(join(root, "wiki.json"), "utf8")), repository },
+    ...{ root, wikiFolder, config: readConfig(readFileSync(join(root, CONFIG_FILE), "utf8")), repository },
     pages: readPages(root, wikiFolder, wikiFiles),
     wikiFiles: wikiFiles.filter((path) => !PAGE.test(path)),
     files: paths.map((path) => ({ path, text: readText(join(root, path)) })),

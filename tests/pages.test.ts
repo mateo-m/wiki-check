@@ -1,0 +1,175 @@
+import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
+
+import { listProblems } from "../src/load.js";
+import { runGit } from "../src/project.js";
+import { type FileName, acceptAll, change, listKeys, read, root, run, useProject, write } from "./clock.js";
+
+useProject();
+
+describe("a wrong page", () => {
+  test.each<[string, FileName, string, string, string]>([
+    ["an invented property", ".wiki/Types.md", "| `tint`", "| `shade` | `int` | `0` | x |\n| `tint`", "has `shade`, and the code does not"],
+    ["a wrong type", ".wiki/Types.md", "`length` | `int`", "`length` | string", "the code has `int`"],
+    ["a renamed column", ".wiki/Types.md", "| Type | Default |", "| Format | Start |", "has no column Type"],
+    ["a row without a description", ".wiki/Types.md", "| The length. |", "| |", "does not say what length is"],
+    ["a wrong signature", ".wiki/Library.md", "createClock(clock: Clock): string", "createClock(name: string): string", "the block of createClock"],
+    ["a wrong usage text", ".wiki/Library.md", "       clock stop\n", "", "the usage text of clock"],
+    ["an unknown option in a sentence", ".wiki/Types.md", "`Hand.start`", "`--title`", "no command has the option --title"],
+    ["a command that does not exist", ".wiki/Types.md", "`Hand.start`", "`clock begin`", "`clock begin` is wrong"],
+    ["an unknown option next to one that the code reads itself", ".wiki/Types.md", "`Hand.start`", "`--levels=2`", "no command has the option --levels"],
+    ["an unknown option in an example", ".wiki/Library.md", "--name Paris", "--title Paris", "is wrong, clock"],
+    ["a script that does not exist", ".wiki/Library.md", "bun run wind", "bun run unwind", "package.json has no script unwind"],
+    ["a name that the code does not have", ".wiki/Types.md", "`Hand.start`", "`Hans`", "`Hans` is wrong, the code has no such name"],
+    ["a member of the wrong owner", ".wiki/Types.md", "`Hand.start`", "`Hand.read`", "Hand has no read"],
+    ["a name that only a test has", ".wiki/Types.md", "`Hand.start`", "`createLongName()`", "only tests/clock.test.ts has it"],
+    ["a name in the sidebar", ".wiki/_Sidebar.md", "[Home](Home)", "[Home](Home) `phantom`", "`phantom` is wrong"],
+    ["a name of other software that no page has", "wiki.json", '"Item"', '"Item","fake"', "lists fake in external"],
+    ["a section without code", ".wiki/Home.md", "<!-- code: none -->", "", "Home#licence names no code"],
+    ["a marker for nothing", ".wiki/Home.md", "code: none", "code: src/none.ts", "the marker names src/none.ts"],
+    ["a title that says another kind", ".wiki/Types.md", "| Name | Type | Default |", "| Method | Type | Default |", "has the title Method, and label is a property"],
+    ["a table without a description", ".wiki/Library.md", "| Name | Type | Meaning |\n| --- | --- | --- |\n| `name` | `string` | The name. |\n| `zone` | `string`, optional | The zone. |\n| `size` | `\"big\" \\| \"small\"`, optional | The size. |", "| Name | Type |\n| --- | --- |\n| `name` | `string` |\n| `zone` | `string`, optional |\n| `size` | `\"big\" \\| \"small\"`, optional |", "has no column that says what each part is"],
+    ["a longer chain of names", ".wiki/Types.md", "`Hand.start`", "`Hand.length.vanish()`", "the code has no vanish"],
+    ["a link in HTML", ".wiki/Home.md", "Free for", "<a href='Gone'>Free</a> for", "the link Gone is wrong"],
+    ["a wrong anchor in the README", "README.md", "See ", "[Up](README.md#absent) See ", "the link README.md#absent is wrong"],
+    ["a link to no page", ".wiki/Home.md", "(Types)", "(Type)", "no such page"],
+    ["a link to no section", ".wiki/Home.md", "Types#hand", "Types#hands", "no such section"],
+    ["a wrong link in a title", ".wiki/Types.md", "## Time", "## [Time](Tim)", "no such page"],
+    ["a wrong link in the README", "README.md", "wiki/Types#hand", "wiki/Types#arm", "no such section"],
+    ["a link to no file", "README.md", "main/src/index.ts", "main/src/none.ts", "no such file"],
+    ["a link to a line that the file does not have", "README.md", "main/src/index.ts", "main/src/index.ts#L900", "the file ends at line 3"],
+    ["a link to lines that the file does not have", "README.md", "main/src/index.ts", "main/src/index.ts#L2-L900", "the file ends at line 3"],
+    ["a link to lines in a wrong form", "README.md", "main/src/index.ts", "main/src/index.ts#L2-3", "a file has only lines, such as #L12"],
+    ["a link to no file in the newest version", "README.md", "https://github.com/someone/clock/blob/main/src/index.ts", "http://www.GitHub.com/Someone/Clock/blob/HEAD/src/none.ts", "no such file"],
+    ["a link to no page without https", "README.md", "https://github.com/someone/clock/wiki/Types#hand", "//github.com/someone/clock/wiki/Type", "no such page"],
+    ["an address that only looks like the wiki", "README.md", "clock/wiki/Types#hand", "clock/wikis/Types", "no such page"],
+    ["a link to an anchor in a comment", ".wiki/Home.md", "## Licence", "[Own](#own) <!-- <a name=\"own\"></a> -->\n\n## Licence", "no such section"],
+    ["an option before its subcommand", ".wiki/Library.md", "clock make \\\n  --name Paris", "clock --name Paris make", "clock takes --name only after make"],
+    ["an unknown option of a script", ".wiki/Library.md", "bun run wind", "bun run wind --typo", "clock has no option --typo"],
+    ["an unknown option of the file that wiki.json starts", ".wiki/Library.md", "bun run wind", "bun ./src/cli.ts stop --typo", "clock has no option --typo"],
+    ["a link out of the wiki", ".wiki/Home.md", "(Types)", "(../package.json)", "no such page"],
+    ["an old version", ".wiki/Home.md", "the hand", "the hand of clock@1.1.0", "clock@1.1.0 is wrong, the version is 1.2.0"],
+  ])("%s", (_name, path, find, replace, problem) => {
+    change(path, find, replace);
+    expect(listProblems(read()).join("\n")).toContain(problem);
+  });
+
+  test("a link with an encoded title, a query or a folder is right", () => {
+    change("README.md", "See ", "[Index](./src/index.ts) [Folder](src) [Code](https://github.com/someone/clock/blob/main/src/index.ts?plain=1#L1) See ");
+    change(".wiki/Home.md", "## Licence", "[Home](Home?plain=1) [Own](#own-place) <a name=\"own-place\"></a>\n\n[Café](#caf%C3%A9)\n\n## Café\n\n<!-- code: none -->\n\n## Licence");
+    expect(listProblems(read())).toEqual([]);
+  });
+
+  test.each(["http://github.com/someone/clock", "https://www.github.com/Someone/Clock", "//github.com/someone/clock"])("a link that starts with %s is right", (address) => {
+    change("README.md", "https://github.com/someone/clock/blob/main", `${address}/blob/HEAD`);
+    change("README.md", "https://github.com/someone/clock", address);
+    expect(listProblems(read())).toEqual([]);
+  });
+
+  test.each([
+    ["README.md", "README is the name of the project's own page"],
+    ["sub/types.md", "Types is already the name of"],
+    ["Types#hand.md", "the name of a page cannot have a #"],
+  ])("another page with the name %s", (path, problem) => {
+    write(`.wiki/${path}`, "This is another page.\n");
+    expect(read).toThrow(problem);
+  });
+
+  test("a page with an ending in capitals", () => {
+    write(".wiki/More.MD", "[Broken](Gone)\n");
+    expect(listProblems(read()).join("\n")).toContain("More: the link Gone is wrong");
+  });
+
+  test("a page that Git ignores is only on this computer", () => {
+    write(".wiki/.gitignore", "Draft.md\n");
+    write(".wiki/Draft.md", "[Broken](Gone)\n");
+    change(".wiki/Home.md", "(Types)", "(Draft)");
+    expect(listProblems(read())).toEqual(["Home: the link Draft is wrong, no such page"]);
+  });
+
+  test("a clone of another wiki", () => {
+    runGit(join(root, ".wiki"), "remote", "add", "origin", "git@github.com:other/clock.wiki.git");
+    expect(read).toThrow("is a clone of other/clock.wiki");
+  });
+
+  test("a page that nothing can check", () => {
+    write(".wiki/More.markdown", "");
+    expect(listProblems(read()).join("\n")).toContain("The wiki has More.markdown");
+  });
+
+  test("a page outside the wiki", () => {
+    write("docs/more.md", "");
+    write("CHANGELOG.md", "");
+    expect(listProblems(read())).toEqual(["docs/more.md belongs in the wiki, because nothing compares it with the code here"]);
+  });
+});
+
+test("the name of a file says nothing about the parts in it, and a link to a line does", () => {
+  write("src/other.ts", "export const OTHER = 3;\n");
+  change(".wiki/Types.md", "`Hand.start`", "`src/other.ts`");
+  expect(listProblems(read())).toEqual(["No section is about OTHER in src/other.ts. Add <!-- also code: src/other.ts --> to one, or add the file to ignore in wiki.json."]);
+  change(".wiki/Types.md", "`src/other.ts`", "[this](https://github.com/someone/clock/blob/main/src/other.ts#L1)");
+  expect(listProblems(read())).toEqual([]);
+  acceptAll();
+  write("src/other.ts", "export const OTHER = 4;\n");
+  expect(listKeys()).toEqual(["Types#hand"]);
+});
+
+test("a script that starts another program has options that nothing compares", () => {
+  change("package.json", '"wind:all"', '"turn":"node turn.js","wind:all"');
+  change(".wiki/Library.md", "bun run wind", "bun run turn --fast");
+
+  const loaded = read();
+
+  expect(listProblems(loaded)).toEqual([]);
+  expect(loaded.ties.free.get("Library#the-command")).toEqual(["bun run turn --fast"]);
+  expect(run("map", "Library#the-command").output).toContain("not compared with the code: `bun run turn --fast`");
+});
+
+test("a program can have its own --version", () => {
+  change("src/cli.ts", "clock stop", "clock stop [--version <x.y.z>]");
+  run("write");
+  change(".wiki/Library.md", "bun run wind", "clock stop --version");
+  expect(listProblems(read()).join("\n")).toContain("clock needs a value after --version");
+});
+
+test("an option that the code reads itself is right, and ties its section to that code", () => {
+  change("qml/time.js", "now + 40", 'now + find("--level=")');
+  change(".wiki/Types.md", "`Hand.start`", "`Hand.start` and `--level=2`");
+  expect(listProblems(read()).join("\n")).not.toContain("--level");
+});
+
+test("an example can be a file in a folder", () => {
+  change(".wiki/Home.md", "the hand](Types#hand)", "the hand](Types#hand)\n\n1. Write `tools/build.ts`:\n\n\t```ts\n\texport const a = 1;\n\t```\n");
+  change(".wiki/Types.md", "`Hand.start`", "`Hand.start`, `build.ts` and `tools/build.ts`");
+  expect(listProblems(read()).join("\n")).not.toContain("build.ts");
+});
+
+test("a type that adds nothing to the type that it extends needs only its marker", () => {
+  change("qml/qmldir", "Hand 1.0 Hand.qml\n", "Hand 1.0 Hand.qml\nWatch 1.0 Watch.qml\n");
+  write("qml/Watch.qml", "import QtQuick 2.15\nText { text: \"12\" }\n");
+  change(".wiki/Types.md", "## Time", "## Watch\n\n<!-- api: Watch -->\n\nShows the time.\n\n## Time");
+  expect(listProblems(read())).toEqual([]);
+});
+
+test("a name that only a test has is right in a section about this test", () => {
+  change(".wiki/Types.md", "`Hand.start`", "`createLongName()` of `tests/clock.test.ts`");
+  expect(listProblems(read())).toEqual([]);
+});
+
+test.each(["/", "0", "."])("a text without a letter, such as %s, says nothing about a part that the section does not name", (text) => {
+  change("src/index.ts", "slice(0, LIMIT)", `slice(0, LIMIT) + ${JSON.stringify(text)}`);
+  change(".wiki/Types.md", "## Time", `## Paths\n\nIt has \`${text}\` between its parts.\n\n## Time`);
+  expect(listProblems(read()).join("\n")).toContain("Types#paths names no code");
+});
+
+test.each(["`clock make`", "`bun run wind:all`", "`clock make --name <name>`"])("a sentence can name %s", (call) => {
+  change(".wiki/Library.md", "bun run wind", `${call.slice(1, -1)}`);
+  change(".wiki/Types.md", "`Hand.start`", call);
+  expect(listProblems(read()).filter((problem) => problem.startsWith("Types"))).toEqual([]);
+});
+
+test("a sentence with an option needs the whole call", () => {
+  change(".wiki/Types.md", "`Hand.start`", "`clock make --zone UTC`");
+  expect(listProblems(read()).join("\n")).toContain("clock needs --name");
+});

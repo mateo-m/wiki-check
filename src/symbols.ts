@@ -15,7 +15,7 @@ export type CodeSymbol = {
   readonly name: string;
   readonly line: number;
   readonly lastLine: number;
-  /** Changes with everything in the part, except comments and the space around them. */
+  /** Changes with everything in the part, except what the reader of the language leaves out too. */
   readonly hash: string;
   /** The names that it uses. */
   readonly words: ReadonlySet<string>;
@@ -34,9 +34,9 @@ export type CodeFile = {
   readonly symbols: readonly CodeSymbol[];
   /** Changes with everything that is in no part, such as the imports and the order of the parts. `null` for a file that the check leaves out. */
   readonly rest: string | null;
-  /** The names of the files that it uses, without their folders and endings. */
+  /** What tells which files it uses, such as `./limit.js`, or `Hand` for the QML file with this name. */
   readonly uses: ReadonlySet<string>;
-  /** The files whose names it gives to others with `export *`. */
+  /** The files whose names it gives to others with `export *`, as the code writes them. */
   readonly passes?: readonly string[];
   /** `true` when nothing can read the parts of the file, so it is one part. */
   readonly isOpaque?: boolean;
@@ -75,10 +75,8 @@ type Draft = {
 
 const countLine = (text: string, position: number) => text.slice(0, position).split("\n").length;
 
-const getStem = (path: string) => (path.split("/").at(-1) ?? path).replace(/(?<=.)\.[^.]*$/, "");
-
 const listUses = (tokens: readonly Token[]) =>
-  new Set(tokens.flatMap(({ text }) => (/^["'].*\//.test(text) || /^["'].*\.\w+["']$/.test(text) ? [getStem(text.slice(1, -1))] : /^\p{Lu}/u.test(text) ? [text] : [])));
+  new Set(tokens.flatMap(({ text }) => (/^["'](?:\.{1,2}|.*\/.*|.*\.\w+)["']$/.test(text) ? [text.slice(1, -1)] : /^\p{Lu}/u.test(text) ? [text] : [])));
 
 const readWords = (tokens: readonly Token[]) => {
   const words = new Set<string>();
@@ -132,7 +130,27 @@ const nameOnce = () => {
 };
 
 /** JavaScript for QML can start with lines such as `.pragma library`, which TypeScript does not know. */
-const DIRECTIVE = /^[ \t]*\.(?:pragma|import)\b.*$/gm;
+const DIRECTIVE = /((?:\s|\/\/.*|\/\*[^]*?\*\/)*)(\.(?:pragma|import)\b.*)/y;
+
+const listDirectives = (text: string) => {
+  const found: Piece[] = [];
+
+  DIRECTIVE.lastIndex = 0;
+  for (let match = DIRECTIVE.exec(text); match; match = DIRECTIVE.exec(text)) {
+    const start = match.index + (match[1]?.length ?? 0);
+
+    found.push({ start, end: start + (match[2]?.length ?? 0), before: found.length === 0 ? "" : "\n" });
+  }
+
+  return found;
+};
+
+const parseScript = (path: string, text: string) => {
+  const directives = listDirectives(text);
+  const last = directives.at(-1)?.end ?? 0;
+
+  return { directives, source: ts.createSourceFile(path, `${" ".repeat(last)}${text.slice(last)}`, ts.ScriptTarget.ESNext, true, /\.[jt]sx$/.test(path) ? ts.ScriptKind.TSX : ts.ScriptKind.TS) };
+};
 
 const hasMistake = (source: ts.SourceFile) => (source as unknown as { readonly parseDiagnostics: readonly unknown[] }).parseDiagnostics.length > 0;
 
@@ -166,16 +184,16 @@ const isDefaultExport = (node: ts.Node) => ts.canHaveModifiers(node) && (ts.getM
 
 const readScript = (file: SourceFile): CodeFile => {
   const { path, text } = file;
-  const source = ts.createSourceFile(path, text.replace(DIRECTIVE, (line) => " ".repeat(line.length)), ts.ScriptTarget.ESNext, true, /\.[jt]sx$/.test(path) ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+  const { source, directives } = parseScript(path, text);
 
   if (hasMistake(source)) return readWhole(file, true);
 
   const imports = listImports(source);
   const createName = nameOnce();
-  const tokens = tokenize(text);
+  const { tokens } = tokenize(text);
   const places: (Omit<Draft, "words" | "literals"> & { /** Such as `export { default as Timer }`. */ readonly isDefaultAgain?: boolean })[] = [];
   const passes: string[] = [];
-  const rest: [number, number][] = [...text.matchAll(DIRECTIVE)].map(({ 0: line, index }) => [index, index + line.length]);
+  const rest: [number, number][] = directives.map(({ start, end }) => [start, end]);
   const getSpan = (node: ts.Node) => [node.getStart(source), node.end] as const;
 
   const add = (name: string, node: ts.Node, more: Partial<(typeof places)[number]> = {}) => {
@@ -205,7 +223,7 @@ const readScript = (file: SourceFile): CodeFile => {
     } else if (ts.isFunctionDeclaration(node) || ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node) || ts.isEnumDeclaration(node)) {
       add(node.name?.text ?? "default", node, { isDefault: isDefaultExport(node) });
     } else {
-      if (ts.isExportDeclaration(node) && node.moduleSpecifier) passes.push(getStem((node.moduleSpecifier as ts.StringLiteral).text));
+      if (ts.isExportDeclaration(node) && node.moduleSpecifier) passes.push((node.moduleSpecifier as ts.StringLiteral).text);
       rest.push([...getSpan(node)]);
     }
   }
@@ -227,22 +245,58 @@ const readScript = (file: SourceFile): CodeFile => {
     return { ...draft, words, literals, origin: [draft.origin ?? "", ...used.map(({ from: place }) => place)].join("\0") };
   });
 
-  return { path, uses: listUses(tokens), passes, ...splitFile(file, drafts, listLayout(text, listPieces(source))) };
+  const layout = keepSame(text, listLayout(text, listPieces(source, directives)), (other) => {
+    const again = parseScript(path, other);
+
+    return [...again.directives.map(({ start, end }) => other.slice(start, end)), ...listTree(again.source)];
+  });
+
+  return { path, uses: listUses(tokens), passes, ...splitFile(file, drafts, layout) };
 };
 
-/** Lists the pieces of a script. The end of a statement is a new line, because the code does not always have a sign there. */
-const listPieces = (source: ts.SourceFile): readonly Piece[] => {
-  const pieces: Piece[] = [];
-  const ends = new Set<number>();
-  const last = new Set<ts.Node>();
+/** A node with its kind and the number of its parts, and the text of a node without parts. Two scripts with the same list are the same program. */
+const listTree = (source: ts.SourceFile): readonly string[] => {
+  const tree: string[] = [];
 
   const visit = (node: ts.Node) => {
-    if (node.kind >= ts.SyntaxKind.FirstJSDocNode && node.kind <= ts.SyntaxKind.LastJSDocNode) return;
+    if (isComment(node)) return;
 
     const children = node.getChildren(source);
-    const comma = node.kind === ts.SyntaxKind.SyntaxList ? children.at(-1) : undefined;
 
-    if (comma?.kind === ts.SyntaxKind.CommaToken && !/\.jsonc?$/.test(source.fileName)) last.add(comma);
+    tree.push(children.length === 0 ? `${node.kind} ${getLeafText(node, source)}` : `${node.kind}:${children.length}`);
+    children.forEach(visit);
+  };
+
+  visit(source);
+
+  return [`${hasMistake(source)}`, ...tree];
+};
+
+/** Our own idea of what means nothing can be wrong. The reader of the language then sees another program, and all the text counts. */
+const keepSame = (text: string, layout: readonly Edit[], read: (text: string) => readonly string[]) => {
+  const before = read(text);
+  const after = read(rewrite(text, -1, text.length + 1, layout));
+
+  return before.length === after.length && before.every((item, index) => item === after[index]) ? layout : [];
+};
+
+const isComment = (node: ts.Node) => node.kind >= ts.SyntaxKind.FirstJSDocNode && node.kind <= ts.SyntaxKind.LastJSDocNode;
+
+/** The space in the text of JSX is a part of the text. */
+const getLeafStart = (node: ts.Node, source: ts.SourceFile) => (node.kind === ts.SyntaxKind.JsxText ? node.pos : node.getStart(source));
+
+const getLeafText = (node: ts.Node, source: ts.SourceFile) => source.text.slice(getLeafStart(node, source), node.end);
+
+/** Lists the pieces of a script. The end of a statement is a new line, because the code does not always have a sign there. */
+const listPieces = (source: ts.SourceFile, directives: readonly Piece[] = []): readonly Piece[] => {
+  const pieces = [...directives];
+  const ends = new Set(directives.map(({ end }) => end));
+
+  const visit = (node: ts.Node) => {
+    if (isComment(node)) return;
+
+    const children = node.getChildren(source);
+
     if (children.length > 0) {
       children.forEach(visit);
       if (ts.isStatement(node) || ts.isClassElement(node) || ts.isTypeElement(node)) ends.add(node.end);
@@ -250,10 +304,9 @@ const listPieces = (source: ts.SourceFile): readonly Piece[] => {
       return;
     }
 
-    // The space in the text of JSX is a part of the text.
-    const start = node.kind === ts.SyntaxKind.JsxText ? node.pos : node.getStart(source);
+    const start = getLeafStart(node, source);
 
-    if (node.end > start) pieces.push({ start, end: node.end, before: pieces.length === 0 ? "" : ends.has(pieces.at(-1)?.end ?? 0) ? "\n" : " ", isDropped: last.has(node) });
+    if (node.end > start) pieces.push({ start, end: node.end, before: pieces.length === 0 ? "" : ends.has(pieces.at(-1)?.end ?? 0) ? "\n" : " " });
   };
 
   visit(source);
@@ -275,7 +328,7 @@ const hasPairs = (tokens: readonly Token[]) => {
 
 const readQml = (file: SourceFile): CodeFile => {
   const { path, text } = file;
-  const { header, root, tokens, isRight } = parseQml(text);
+  const { header, root, tokens, isRight, isUnclear } = parseQml(text);
 
   if (!hasPairs(tokens) || !root || !isRight) return readWhole(file, true);
 
@@ -291,7 +344,8 @@ const readQml = (file: SourceFile): CodeFile => {
       return member.child ? [own, ...read(member.child, `${name}.`)] : [own];
     });
 
-  const { rest, symbols } = splitFile(file, read(root, ""), listLayout(text, tokens.map(({ start, end }, index) => ({ start, end, before: index === 0 ? "" : tokens[index - 1]?.isLast ? "\n" : " " }))));
+  const layout = isUnclear ? [] : listLayout(text, tokens.map(({ start, end }, index) => ({ start, end, before: index === 0 ? "" : tokens[index - 1]?.isLast ? "\n" : " " })));
+  const { rest, symbols } = splitFile(file, read(root, ""), layout);
 
   // The root object is the file itself, so what is left of it is a part and no rest.
   return {
@@ -355,7 +409,7 @@ const readJson = (file: SourceFile): CodeFile => {
       return [{ keys, spans: [[node.getStart(source), node.end]], literals }];
     });
 
-  return createDataFile(file, list(root, []), listLayout(file.text, listPieces(source)));
+  return createDataFile(file, list(root, []), keepSame(file.text, listLayout(file.text, listPieces(source)), (text) => listTree(ts.parseJsonText(file.path, text))));
 };
 
 const isGroup = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);

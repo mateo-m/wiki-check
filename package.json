@@ -21,7 +21,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
-    "test": "bun test tests",
+    "test": "bun test --parallel tests",
     "wiki": "bun src/cli.ts"
   },
   "dependencies": {

@@ -29,7 +29,18 @@ export type Command = { readonly name: string; readonly usage: string };
 const IMPLICIT_DEFAULTS: Readonly<Record<string, string>> = { string: '""', int: "0", real: "0", double: "0", bool: "false" };
 const LITERAL = /^(?:-?[\d.]+|"[^"]*"|'[^']*'|true|false|null|undefined|[A-Z]\w*\.[A-Z]\w*|\(?\{\s*\}\)?|\[\s*\])$/;
 
-export const formatCode = (code: string) => (code === "" ? "" : `\`${code.replace(/\s*\n\s*/g, " ").replaceAll("|", "\\|")}\``);
+/** A fence of more backticks than the code has in a row, so the code cannot end it. */
+export const createFence = (code: string, least: number) => "`".repeat(Math.max(least, ...[...code.matchAll(/`+/g)].map(([run]) => run.length + 1)));
+
+/** The code as Markdown shows it in a line of text. */
+export const showCode = (code: string) => {
+  const fence = createFence(code, 1);
+  const gap = fence.length > 1 ? " " : "";
+
+  return `${fence}${gap}${code}${gap}${fence}`;
+};
+
+export const formatCode = (code: string) => (code === "" ? "" : showCode(code.replace(/\s*\n\s*/g, " ")));
 
 const createQmlMember = ({ kind, name, type = "", modifiers = [], value, parameters = [] }: QmlMember): Member => {
   if (kind === "enum") return { name, kind, label: name, type: formatCode(`enum ${value}`), default: "" };
@@ -242,8 +253,18 @@ const readExports = (files: Files, root: string, path: string): readonly Entry[]
     // Nobody outside can call `new` on the others.
     const constructors = isAbstract ? [] : type.getConstructSignatures().filter(({ declaration }) => !declaration || !(ts.getCombinedModifierFlags(declaration as ts.Declaration) & (ts.ModifierFlags.Private | ts.ModifierFlags.Protected)));
 
+    const showConstructor = (signature: ts.Signature) => {
+      const whole = checker.signatureToString(signature, source, format | ts.TypeFormatFlags.WriteArrowStyleSignature);
+      const end = ` => ${checker.typeToString(signature.getReturnType(), source, format)}`;
+
+      // A parameter can have an arrow too, so only the known end goes away.
+      if (!whole.endsWith(end)) throw new Error(`wiki-check cannot read the constructor of ${name}: ${whole}`);
+
+      return `new ${name}${clean(whole.slice(0, -end.length))}`;
+    };
+
     return [
-      ...constructors.map((signature) => ({ name: "constructor", label: `new ${name}${clean(checker.signatureToString(signature, source, format | ts.TypeFormatFlags.WriteArrowStyleSignature)).replace(/ => [^]*$/, "")}`, type: "", default: "" })),
+      ...constructors.map((signature) => ({ name: "constructor", label: showConstructor(signature), type: "", default: "" })),
       ...readFields(type).filter((member) => member.name !== "prototype").map((member) => ({ ...member, label: `${name}.${member.name}` })),
       ...readFields(checker.getDeclaredTypeOfSymbol(symbol)),
     ];

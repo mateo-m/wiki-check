@@ -27,7 +27,7 @@ jobs:
       - run: printf 'QT_QPA_PLATFORM=offscreen\nQT_QUICK_BACKEND=software\n' >> "$GITHUB_ENV"
       - run: bun ci --ignore-scripts
       - run: bun run typecheck
-      - run: bun test
+      - run: bun run test
       - id: lock
         run: echo "wiki=$(jq -r .wiki wiki.lock.json)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7

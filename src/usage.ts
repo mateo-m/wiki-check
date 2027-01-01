@@ -1,6 +1,6 @@
 import type { Command } from "./api.js";
 
-type Option = { readonly name: string; readonly hasValue: boolean; readonly isRequired: boolean };
+type Option = { readonly name: string; readonly hasValue: boolean; readonly isRequired: boolean; /** The number of words in front of it. */ readonly after: number };
 type Word = { readonly text: string; readonly isFree: boolean; readonly isOptional: boolean; readonly isRepeated: boolean };
 type Form = { readonly options: readonly Option[]; readonly words: readonly Word[] };
 
@@ -21,7 +21,7 @@ const readForms = ({ name, usage }: Command): readonly Form[] => {
       const isOptional = part.startsWith("[");
       const inner = part.replace(/^[[(]|[\])](?:\.\.\.)?$/g, "").trim();
 
-      if (/^options$/i.test(inner)) options.push(...listed);
+      if (/^options$/i.test(inner)) options.push(...listed.map((option) => ({ ...option, after: words.length })));
       else if (inner.startsWith("-")) {
         const choices = inner.split("|").map((item) => item.trim());
 
@@ -29,7 +29,7 @@ const readForms = ({ name, usage }: Command): readonly Form[] => {
           const [option = "", value] = choice.split(/[ =]+/);
           const isNextValue = !isOptional && value === undefined && /^<|^[A-Z]+$/.test(parts[index + 1] ?? "");
 
-          options.push({ name: option, hasValue: value !== undefined || isNextValue, isRequired: !isOptional && choices.length === 1 });
+          options.push({ name: option, hasValue: value !== undefined || isNextValue, isRequired: !isOptional && choices.length === 1, after: words.length });
           if (isNextValue) index++;
         }
       } else {
@@ -50,6 +50,8 @@ const compareForm = ({ options, words }: Form, args: readonly string[]): { reado
   const given: string[] = [];
   const names = new Set<string>();
   const mistakes: string[] = [];
+  const firstFree = words.findIndex(({ isFree }) => isFree);
+  const subcommands = firstFree < 0 ? words.length : firstFree;
 
   for (let index = 0; index < args.length; index++) {
     const arg = args[index] ?? "";
@@ -63,8 +65,15 @@ const compareForm = ({ options, words }: Form, args: readonly string[]): { reado
     const option = options.find((other) => other.name === name);
 
     names.add(name);
-    if (!option) mistakes.push(`has no option ${name}`);
-    else if (!option.hasValue && value !== undefined) mistakes.push(`takes no value for ${name}`);
+    if (!option) {
+      mistakes.push(`has no option ${name}`);
+      continue;
+    }
+
+    const before = Math.min(option.after, subcommands);
+
+    if (given.length < before) mistakes.push(`takes ${name} only after ${words[before - 1]?.text}`);
+    if (!option.hasValue && value !== undefined) mistakes.push(`takes no value for ${name}`);
     else if (option.hasValue && value === undefined) {
       index++;
       if (index >= args.length || /^--[A-Za-z]/.test(args[index] ?? "")) mistakes.push(`needs a value after ${name}`);
@@ -145,12 +154,19 @@ const skipStarters = (words: readonly string[]): readonly string[] => {
 /** What the shell gives to the program, such as `a b` for `"a b"`. */
 const unquote = (word: string) => (word.startsWith("<") ? word : word.replace(/"([^"]*)"|'([^']*)'/g, (_, double?: string, single?: string) => double ?? single ?? ""));
 
+/** The words that the shell gives to the program of a line. */
+export const readWords = (line: string): readonly string[] => skipStarters(splitWords(line).map(unquote));
+
 /** Finds the program that a line starts, also behind `bunx`, `uvx`, `npm exec` or `python -m`. */
 export const readCall = (line: string): Call => {
-  const words = skipStarters(splitWords(line).map(unquote));
+  const words = readWords(line);
   const [first = "", second = "", third = ""] = words;
 
-  if (/^(?:bun|npm|pnpm|yarn)$/.test(first) && second === "run") return { name: third, args: words.slice(words[3] === "--" ? 4 : 3), isScript: true };
+  if (/^(?:bun|npm|pnpm|yarn)$/.test(first) && second === "run") {
+    const place = words.findIndex((word, index) => index > 1 && !word.startsWith("-"));
+
+    return { name: words[place] ?? "", args: place < 0 ? [] : words.slice(words[place + 1] === "--" ? place + 2 : place + 1), isScript: true };
+  }
   if (/^(?:python[\d.]*|py)$/.test(first) && second === "-m") return { name: third.replaceAll("_", "-"), args: words.slice(3), isScript: false };
 
   const [runner] = RUNNERS.exec(words.join(" ")) ?? [];
@@ -164,11 +180,14 @@ export const readCall = (line: string): Call => {
   return { name: isPath ? (name.split("/").at(-1) ?? "").replace(/\.(?:exe|cmd)$/, "") : name, args: words.slice(start + (runner && words[start + 1] === "--" ? 2 : 1)), isScript: false };
 };
 
+/** Whether the usage text shows an option without a value. A command can have its own `--version <x.y.z>`. */
+const isAlone = (usage: string, option: string) => new RegExp(`(?<![\\w-])${option}(?![\\w-])(?![ =](?:<|[A-Z]+\\b))`).test(usage);
+
 /** Compares a call with the usage text of the command. Returns `null` when one form of the usage fits. A sentence can name a command without what it needs, as in "Run `qml-ota check`". */
 export const findCallProblem = (command: Command, args: readonly string[], isMention = false): string | null => {
   if (isMention && args.length === 0) return null;
-  // These options stand alone or after a subcommand, and a command can also have its own `--version <x.y.z>`.
-  if (/^(?:--help|-h|--version)$/.test(args.at(-1) ?? "") && command.usage.includes(args.at(-1) ?? "") && !args.slice(0, -1).some(startsOption)) return null;
+  // These options stand alone or after a subcommand.
+  if (/^(?:--help|-h|--version)$/.test(args.at(-1) ?? "") && isAlone(command.usage, args.at(-1) ?? "") && !args.slice(0, -1).some(startsOption)) return null;
 
   // Brackets show an optional part, as in the usage text itself.
   const plain = args.map((arg) => arg.replace(/^\[|\]$/g, "")).filter((arg) => arg !== "..." && arg !== "");

@@ -6,17 +6,18 @@ import { type QmlMember, type QmlObject, parseQml } from "./qml.js";
 /** The names that a piece of JavaScript takes from outside, and the first member that it reads from each one. */
 type Free = { readonly names: ReadonlySet<string>; readonly members: ReadonlySet<string> };
 
-/** The names that Qt gives to a handler that is not a function. */
-const EVENT_NAMES: Readonly<Record<string, readonly string[]>> = {
-  mouse: ["clicked", "doubleClicked", "pressAndHold", "pressed", "released", "positionChanged"],
-  touchPoints: ["pressed", "released", "updated", "touchUpdated", "canceled"],
-  pinch: ["pinchStarted", "pinchUpdated", "pinchFinished", "smartZoom"],
-  drag: ["entered", "positionChanged"],
-  link: ["linkActivated", "linkHovered"],
-  index: ["itemAdded", "itemRemoved"],
-  item: ["itemAdded", "itemRemoved"],
-  ...{ drop: ["dropped"], wheel: ["wheel"], gesture: ["gestureStarted"], close: ["closing"], messageObject: ["message"] },
-};
+/** The names that the signals of Qt's own types give to a handler that is not a function. */
+const MOUSE = { clicked: ["mouse"], doubleClicked: ["mouse"], pressAndHold: ["mouse"], pressed: ["mouse"], released: ["mouse"], positionChanged: ["mouse"], wheel: ["wheel"] };
+const TOUCH = { pressed: ["touchPoints"], released: ["touchPoints"], updated: ["touchPoints"], touchUpdated: ["touchPoints"], canceled: ["touchPoints"], gestureStarted: ["gesture"] };
+const PINCH = { pinchStarted: ["pinch"], pinchUpdated: ["pinch"], pinchFinished: ["pinch"], smartZoom: ["pinch"] };
+const DROP = { entered: ["drag"], positionChanged: ["drag"], dropped: ["drop"] };
+const LINK = { linkActivated: ["link"], linkHovered: ["link"] };
+const ITEMS = { itemAdded: ["index", "item"], itemRemoved: ["index", "item"] };
+const WINDOW = { closing: ["close"] };
+const WORKER = { message: ["messageObject"] };
+const BUILT_IN: ReadonlyMap<string, Readonly<Record<string, readonly string[]>>> = new Map(
+  Object.entries({ MouseArea: MOUSE, MultiPointTouchArea: TOUCH, PinchArea: PINCH, DropArea: DROP, Text: LINK, TextEdit: LINK, Label: LINK, TextArea: LINK, Repeater: ITEMS, Instantiator: ITEMS, Window: WINDOW, ApplicationWindow: WINDOW, WorkerScript: WORKER }),
+);
 /** Qt reads the inside of these itself, so nobody can add a property there. */
 const CLOSED_TYPES = new Set(["Component", "Connections", "ListElement", "PropertyChanges", "AnchorChanges", "ParentChange"]);
 
@@ -67,29 +68,76 @@ const listFree = (source: ts.SourceFile): Free => {
 
 const NOTHING: Free = { names: new Set(), members: new Set() };
 
-/** The names that the signal behind `onClicked` or `Keys.onPressed` gives to its handler. */
-const listGiven = (handler: string, signals: ReadonlyMap<string, readonly string[]>): readonly string[] => {
-  const [, first = "", rest = ""] = /(?:^|\.)on(\p{Lu})([^.]*)$/u.exec(handler) ?? [];
-  const signal = `${first.toLowerCase()}${rest}`;
+/** `int count` of a signal has the name `count`. */
+const readParameter = (parameter: string) => /([\w$]+)\s*(?::.*)?$/.exec(parameter)?.[1] ?? parameter;
 
-  return handler.startsWith("Keys.") ? ["event"] : [...Object.entries(EVENT_NAMES).flatMap(([name, owners]) => (owners.includes(signal) ? [name] : [])), ...(signals.get(signal) ?? [])];
+/** What a handler can belong to in one example. */
+type Scope = { readonly ids: ReadonlyMap<string, QmlObject>; readonly entries: Api["entries"]; /** The parameters of all signals with the same name. */ readonly signals: ReadonlyMap<string, readonly string[]> };
+
+const getTypeName = (type: string) => type.split(".").at(-1) ?? type;
+
+/** The parameters of a signal of an object. For a type that only Qt knows, these are the names that any type could give. */
+const listParameters = (object: QmlObject, signal: string, scope: Scope, parent?: QmlObject): readonly string[] => {
+  const type = getTypeName(object.type);
+
+  if (type === "Connections") {
+    const target = object.members.find(({ kind, name }) => kind === "binding" && name === "target")?.value;
+    const owner = target === undefined ? parent : scope.ids.get(target);
+
+    if (owner && owner !== object) return listParameters(owner, signal, scope);
+  }
+
+  const own = object.members.find(({ kind, name }) => kind === "signal" && name === signal);
+
+  if (own) return (own.parameters ?? []).map(readParameter);
+
+  const known = scope.entries.find(({ name }) => name === type)?.members.find(({ kind, name }) => kind === "signal" && name === signal);
+
+  if (known) return readLabel(known.label);
+
+  const given = BUILT_IN.get(type);
+
+  if (given) return Object.hasOwn(given, signal) ? (given[signal] ?? []) : [];
+
+  return [...[...BUILT_IN.values()].flatMap((names) => (Object.hasOwn(names, signal) ? (names[signal] ?? []) : [])), ...(scope.signals.get(signal) ?? [])];
 };
 
-const readMember = ({ kind, name, value, tokens }: QmlMember, text: string, signals: ReadonlyMap<string, readonly string[]>): Free => {
+/** The parameters in `moved(int x, int y)`. */
+const readLabel = (label: string) => (/\((.*)\)/.exec(label)?.[1] ?? "").split(",").map((parameter) => readParameter(parameter.trim()));
+
+/** The names that the signal behind `onClicked` or `Keys.onPressed` gives to its handler. */
+const listGiven = (object: QmlObject, handler: string, scope: Scope, parent?: QmlObject): readonly string[] => {
+  const [, owner = "", first, rest = ""] = /^(?:(.+)\.)?on(\p{Lu})([^.]*)$/u.exec(handler) ?? [];
+
+  if (first === undefined) return [];
+  if (owner !== "") return getTypeName(owner) === "Keys" ? ["event"] : [];
+
+  return listParameters(object, `${first.toLowerCase()}${rest}`, scope, parent);
+};
+
+/** A function takes only the names that it lists itself. */
+const isFunction = ({ statements: [first] }: ts.SourceFile) => {
+  if (!first || !ts.isExpressionStatement(first)) return false;
+
+  let inside = first.expression;
+
+  while (ts.isParenthesizedExpression(inside)) inside = inside.expression;
+
+  return ts.isFunctionExpression(inside) || ts.isArrowFunction(inside);
+};
+
+const readMember = (object: QmlObject, { kind, name, value, tokens }: QmlMember, text: string, scope: Scope, parent?: QmlObject): Free => {
   if (kind === "method") return listFree(parse(text.slice(tokens[0]?.start, tokens.at(-1)?.end)));
   if (!value || (kind !== "binding" && kind !== "property")) return NOTHING;
 
   const expression = parse(`(${value})`);
-  const free = listFree(hasMistake(expression) ? parse(value) : expression);
-
-  const given = listGiven(name, signals);
+  const source = hasMistake(expression) ? parse(value) : expression;
+  const free = listFree(source);
+  const given = isFunction(source) ? [] : listGiven(object, name, scope, parent);
   const isKnown = (item: string) => !given.includes(item.split(".")[0] ?? "");
 
   return { names: new Set([...free.names].filter(isKnown)), members: new Set([...free.members].filter(isKnown)) };
 };
-
-/** `int count` of a signal has the name `count`. */
-const readParameter = (parameter: string) => /([\w$]+)\s*(?::.*)?$/.exec(parameter)?.[1] ?? parameter;
 
 const createProbes = (place: string, { names, members }: Free, external: readonly string[]) => {
   const isAllowed = (name: string) => external.some((item) => item === name || item === `${name.split(".")[0]}.*`);
@@ -114,23 +162,26 @@ export const addNameChecks = (text: string, place: string, { entries }: Api, ext
   const { root } = parseQml(text);
   const places: { readonly at: number; readonly code: string }[] = [];
   const signals = new Map<string, readonly string[]>();
-  const addSignal = (name: string, parameters: readonly string[]) => signals.set(name, [...(signals.get(name) ?? []), ...parameters.map(readParameter)]);
+  const ids = new Map<string, QmlObject>();
+  const addSignal = (name: string, parameters: readonly string[]) => signals.set(name, [...(signals.get(name) ?? []), ...parameters]);
 
-  for (const { kind, name, label } of entries.flatMap(({ members }) => members)) if (kind === "signal") addSignal(name, (/\((.*)\)/.exec(label)?.[1] ?? "").split(","));
+  for (const { kind, name, label } of entries.flatMap(({ members }) => members)) if (kind === "signal") addSignal(name, readLabel(label));
 
-  const collectSignals = ({ members }: QmlObject) => {
-    for (const { kind, name, parameters = [], child } of members) {
-      if (kind === "signal") addSignal(name, parameters);
-      if (child) collectSignals(child);
+  const collect = (object: QmlObject) => {
+    if (object.id) ids.set(object.id, object);
+    for (const { kind, name, parameters = [], child } of object.members) {
+      if (kind === "signal") addSignal(name, parameters.map(readParameter));
+      if (child) collect(child);
     }
   };
 
-  const visit = ({ type, open, members }: QmlObject): Free => {
+  const visit = (object: QmlObject, parent?: QmlObject): Free => {
+    const { type, open, members } = object;
     const names = new Set<string>();
     const chains = new Set<string>();
 
     for (const member of members) {
-      const free = member.child ? visit(member.child) : readMember(member, text, signals);
+      const free = member.child ? visit(member.child, object) : readMember(object, member, text, { ids, entries, signals }, parent);
 
       for (const name of free.names) names.add(name);
       for (const name of free.members) chains.add(name);
@@ -139,14 +190,14 @@ export const addNameChecks = (text: string, place: string, { entries }: Api, ext
     const all = { names, members: chains };
 
     // The object around it has the same names.
-    if (CLOSED_TYPES.has(type.split(".").at(-1) ?? "")) return type.endsWith("Component") ? NOTHING : all;
+    if (CLOSED_TYPES.has(getTypeName(type))) return type.endsWith("Component") ? NOTHING : all;
     if (names.size > 0) places.push({ at: open, code: ` property var wikiCheck${places.length}: (function () { ${createProbes(place, all, external)} })();` });
 
     return NOTHING;
   };
 
   if (!root) return text;
-  collectSignals(root);
+  collect(root);
   visit(root);
 
   return places.sort((a, b) => b.at - a.at).reduce((result, { at, code }) => `${result.slice(0, at)}${code}${result.slice(at)}`, text);

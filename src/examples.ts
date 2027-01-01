@@ -6,6 +6,7 @@ import type { Api } from "./api.js";
 import { addNameChecks, addScriptCheck } from "./names.js";
 import type { Example, Page } from "./pages.js";
 import { type Project, TEMPORARY_FOLDER } from "./project.js";
+import { parseQml } from "./qml.js";
 import { findPython } from "./symbols.js";
 import { isShell } from "./ties.js";
 import { tokenize } from "./tokens.js";
@@ -57,14 +58,21 @@ const completeQml = (code: string, header: string) => {
   return isWhole(code) ? code : `${header}\n${code}`;
 };
 
+/** Puts code behind the open bracket of the root object, and not behind one in a comment or an import. */
+export const insertAtRoot = (code: string, more: string) => {
+  const { root } = parseQml(code);
+
+  return root ? `${code.slice(0, root.open)}${more}${code.slice(root.open)}` : code;
+};
+
 /** Gives the root object the values that a reader would bring, on its first line, so the lines of the example stay the same. */
 const addValues = (code: string, values: Readonly<Record<string, string>>, used: Set<string>) => {
-  const words = new Set(tokenize(code).map(({ text }) => text));
+  const words = new Set(tokenize(code).tokens.map(({ text }) => text));
   const names = Object.keys(values).filter((name) => words.has(name) && !new RegExp(`\\bproperty\\s+\\w+\\s+${name}\\b`).test(code));
 
   for (const name of names) used.add(name);
 
-  return code.replace("{", (brace) => `${brace}${names.map((name) => ` property var ${name}: ${values[name]};`).join("")}`);
+  return insertAtRoot(code, names.map((name) => ` property var ${name}: ${values[name]};`).join(""));
 };
 
 const PARSERS: Readonly<Record<string, (code: string) => unknown>> = {

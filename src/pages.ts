@@ -55,6 +55,9 @@ const createAnchor = (title: string) =>
 
 const readPlain = (tokens: readonly Token[]): string => tokens.map((token) => ("tokens" in token && token.tokens ? readPlain(token.tokens) : token.type === "image" ? "" : decode("text" in token ? String(token.text) : ""))).join("");
 
+/** A browser shows nothing of a comment. */
+const removeComments = (html: string) => html.replace(/<!--[^]*?(?:-->|$)/g, "");
+
 const readTokens = (tokens: Token[]) => {
   const codes: string[] = [];
   const links: string[] = [];
@@ -68,7 +71,7 @@ const readTokens = (tokens: Token[]) => {
     if (token.type === "codespan") codes.push(decode((token as Tokens.Codespan).text));
     else if (token.type === "link" || token.type === "image") links.push((token as Tokens.Link).href);
     else if (token.type === "code") examples.push({ code: `${(token as Tokens.Code).text}\n`, language: (token as Tokens.Code).lang?.trim().split(/\s+/)[0]?.toLowerCase() ?? "", above });
-    else if (token.type === "html") for (const [, double = "", single = "", bare = ""] of token.raw.matchAll(/\b(?:href|src|srcset)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"'>]+))/gi)) links.push(decode(double || single || bare));
+    else if (token.type === "html") for (const [, double = "", single = "", bare = ""] of removeComments(token.raw).matchAll(/\b(?:href|src|srcset)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"'>]+))/gi)) links.push(decode(double || single || bare));
     else if (token.type === "text" && !("tokens" in token && token.tokens)) {
       const { text } = token as Tokens.Text;
 
@@ -97,7 +100,7 @@ export const readPage = (name: string, source: string, file = ""): Page => {
   if (parts.join("") !== text) throw new Error(`${name} cannot be split into parts. Check the page for unusual characters.`);
 
   walkTokens(tokens, (token) => {
-    if (token.type === "html") for (const [, , anchor = ""] of token.raw.matchAll(/\b(?:name|id)\s*=\s*(["'])([^"']+)\1/gi)) anchors.add(anchor);
+    if (token.type === "html") for (const [, , anchor = ""] of removeComments(token.raw).matchAll(/\b(?:name|id)\s*=\s*(["'])([^"']+)\1/gi)) anchors.add(anchor);
   });
   for (const [index, token] of tokens.entries()) {
     const last = groups.at(-1) as (typeof groups)[number];

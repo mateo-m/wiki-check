@@ -2,7 +2,7 @@ import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "nod
 import { dirname, join } from "node:path";
 
 import { findWikiFile } from "./compare.js";
-import { type Project, TEMPORARY_FOLDER, matchPath } from "./project.js";
+import { CONFIG_FILE, type Project, TEMPORARY_FOLDER, matchPath } from "./project.js";
 import { type CodeFile, type CodeSymbol, createHashOf } from "./symbols.js";
 import type { Ties } from "./ties.js";
 
@@ -30,10 +30,9 @@ export const readLock = (root: string): Lock => {
 
   if (!existsSync(file)) return { wiki: "", files: new Map(), sections: new Map() };
   try {
-    const { wiki = "", files, sections = {} } = JSON.parse(readFileSync(file, "utf8")) as Partial<LockFile>;
+    const { wiki, files, sections } = JSON.parse(readFileSync(file, "utf8")) as LockFile;
 
-    // An older version of this package wrote a lock without the files, and nobody can compare its entries.
-    if (!files) return { wiki, files: new Map(), sections: new Map() };
+    if (typeof wiki !== "string") throw new Error("It names no commit of the wiki.");
 
     return { wiki, files: new Map(Object.entries(files)), sections: new Map(Object.entries(sections).map(([key, { text, code }]) => [key, { text, code: new Map(Object.entries(code)) }])) };
   } catch (error) {
@@ -63,7 +62,8 @@ export const writeLock = (root: string, { wiki, files, sections }: Lock) => {
 
 export const createEntries = (project: Project, code: readonly CodeFile[], ties: Ties): Entries => {
   const sections = project.pages.flatMap((page) => page.sections).filter(({ key }) => ties.sections.has(key));
-  const isIgnored = (path: string) => project.config.ignore?.some((pattern) => matchPath(path, pattern)) ?? false;
+  // The settings decide what the check leaves out, so they cannot leave out themselves.
+  const isIgnored = (path: string) => path !== CONFIG_FILE && (project.config.ignore?.some((pattern) => matchPath(path, pattern)) ?? false);
   // A picture in the wiki says something too, and the text has only its name.
   const listPictures = (links: readonly string[]) => links.flatMap((link) => findWikiFile(project, link) ?? []).map((path) => createHashOf(readFileSync(join(project.wikiFolder, path))));
 

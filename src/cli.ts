@@ -7,7 +7,7 @@ import { type Result, evaluateCode, evaluateExamples, evaluatePages } from "./ev
 import { checkExamples } from "./examples.js";
 import { type Loaded, listPending, listProblems, load } from "./load.js";
 import { type Change, LOCK_FILE, acceptChanges, createEntries, readLock, writeLock, writeWhole } from "./lock.js";
-import { findLastCommit, hasCommonStart, runGit } from "./project.js";
+import { TEMPORARY_FOLDER, findLastCommit, hasCommonStart, runGit } from "./project.js";
 import type { CodeSymbol } from "./symbols.js";
 import type { Ties } from "./ties.js";
 
@@ -157,7 +157,8 @@ const accept = async (loaded: Loaded, names: readonly string[]) => {
 
   const lock = readLock(project.root);
 
-  if (runGit(project.wikiFolder, "status", "--porcelain")) throw new Error(`Commit the wiki first, because ${LOCK_FILE} names its commit`);
+  // A stopped run can leave a file with this start, and it is no part of the wiki.
+  if (runGit(project.wikiFolder, "status", "--porcelain", "--untracked-files=all").split("\n").some((line) => line !== "" && !line.startsWith(`?? ${TEMPORARY_FOLDER}`))) throw new Error(`Commit the wiki first, because ${LOCK_FILE} names its commit`);
   // A clone of another wiki can have the same pages.
   if (/^[\da-f]{40}$/.test(lock.wiki) && !hasCommonStart(project.wikiFolder, lock.wiki)) throw new Error(`${LOCK_FILE} belongs to the commit ${lock.wiki}, and the history of the wiki in ${project.wikiFolder} does not have it. Fetch it, or clone the right wiki.`);
 
