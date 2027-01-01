@@ -81,12 +81,18 @@ const validate = async (loaded: Loaded) => {
   return { isWrong: fail([...listProblems(loaded), ...problems]), checked, unchecked };
 };
 
+/** Code that the whole project uses leads to most of the sections, and nobody reads a long list. */
+const MOST_FURTHER = 5;
+
 /** The lock names the sections that name the code. Others can tell something about it without a name. */
 const showFurther = ({ ties }: Loaded, pending: readonly Change[]) => {
   const waiting = new Set(pending.map(({ key }) => key));
   const keys = ties.listFurther(pending.flatMap((change) => (change.kind === "section" ? change.changed.map(({ id }) => id) : []))).filter((key) => !waiting.has(key));
 
-  if (keys.length > 0) console.error(`\n${count(keys.length, "other section")} about code that uses these parts: ${keys.join(", ")}\n`);
+  const nearest = keys.slice(0, MOST_FURTHER);
+  const more = keys.length > nearest.length ? `, and ${keys.length - nearest.length} more` : "";
+
+  if (keys.length > 0) console.error(`\n${count(keys.length, "other section")} about code that uses these parts: ${nearest.join(", ")}${more}\n`);
 };
 
 const countPending = (pending: readonly Change[]) => {

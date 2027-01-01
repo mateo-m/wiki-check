@@ -1,5 +1,5 @@
 {
- "wiki": "bc1bb8277dbfdb4167bbfda372a85f7e17980eb7",
+ "wiki": "de68907b720c983ddd9649845408acd4445615ba",
  "files": {
   ".github/workflows/ci.yml": "ee80cf35a883",
   ".github/workflows/release.yml": "4354b1f971d9",
@@ -7,7 +7,7 @@
   "LICENSE": "",
   "package.json": "43b681b72d28",
   "src/api.ts": "5340bc35f893",
-  "src/cli.ts": "af4b3c070b11",
+  "src/cli.ts": "31fe32fab85b",
   "src/compare.ts": "fee5ad817dfa",
   "src/config.ts": "5d5693c180eb",
   "src/evaluate.ts": "88967efcff5b",
@@ -71,9 +71,10 @@
    }
   },
   "Commands#check": {
-   "text": "5ab75b1c3c03",
+   "text": "0ffd2a0b6adc",
    "code": {
     "src/cli.ts": "fb6483585e28",
+    "src/cli.ts#MOST_FURTHER": "9acb20aa950c",
     "src/cli.ts#MOST_NAMES": "871ffdaa4f2f",
     "src/cli.ts#USAGE": "2bbf16bcc897",
     "src/cli.ts#accept": "a223fce2a694",
@@ -87,7 +88,7 @@
     "src/cli.ts#findNamed": "c547331001b7",
     "src/cli.ts#map": "fe1d55e0fcb9",
     "src/cli.ts#run": "b3803be58366",
-    "src/cli.ts#showFurther": "9313991b7f3a",
+    "src/cli.ts#showFurther": "aa7dfe7014b1",
     "src/cli.ts#validate": "e3d5193c276d",
     "src/cli.ts#write": "1e2f1dec9966"
    }
@@ -438,6 +439,7 @@
    "text": "9980f5963fdc",
    "code": {
     "src/cli.ts": "fb6483585e28",
+    "src/cli.ts#MOST_FURTHER": "9acb20aa950c",
     "src/cli.ts#MOST_NAMES": "871ffdaa4f2f",
     "src/cli.ts#USAGE": "2bbf16bcc897",
     "src/cli.ts#accept": "a223fce2a694",
@@ -451,7 +453,7 @@
     "src/cli.ts#findNamed": "c547331001b7",
     "src/cli.ts#map": "fe1d55e0fcb9",
     "src/cli.ts#run": "b3803be58366",
-    "src/cli.ts#showFurther": "9313991b7f3a",
+    "src/cli.ts#showFurther": "aa7dfe7014b1",
     "src/cli.ts#validate": "e3d5193c276d",
     "src/cli.ts#write": "1e2f1dec9966",
     "src/ties.ts#CHAIN": "eee8968c4e75",
