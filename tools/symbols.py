@@ -10,6 +10,7 @@ import tokenize
 
 FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 ENCODING = re.compile(r"#.*?coding[:=]")
+LEGAL_NOTICE = re.compile(r"\bcopyright\b|©|\bSPDX-|\blicensed under\b|\bpermission is hereby granted\b|\b(?:MIT|BSD|Apache|ISC)[\w\s.-]* licen[cs]e\b", re.IGNORECASE)
 
 
 class Places:
@@ -39,11 +40,15 @@ class Places:
 
 
 def create_instruction_check():
-    """Tells which comments change the program: the first line for the shell, the encoding, and the packages between `# /// script` and `# ///`."""
-    is_open = False
+    """Tells which comments change the program: the first line for the shell, the encoding, the license, and the packages between `# /// script` and `# ///`."""
+    is_open, license_line = False, -1
 
     def check(line, comment):
-        nonlocal is_open
+        nonlocal is_open, license_line
+        # A license can go on in the comments of the next lines.
+        if LEGAL_NOTICE.search(comment) or license_line == line - 1:
+            license_line = line
+            return True
         if comment.startswith("# ///"):
             is_open = not is_open and comment != "# ///"
             return True
@@ -116,11 +121,73 @@ def walk(node, skipped):
             yield from walk(child, skipped)
 
 
+SCOPES = (*FUNCTIONS, ast.Lambda, ast.ClassDef, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+
+
+def list_locals(scope):
+    """The names that belong to one function or comprehension. Code inside a method does not see the names of its class."""
+    if isinstance(scope, ast.ClassDef):
+        return set()
+    found, shared = set(), set()
+    queue = list(ast.iter_child_nodes(scope))
+    while queue:
+        node = queue.pop()
+        if isinstance(node, ast.arg):
+            found.add(node.arg)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            found.add(node.id)
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            shared.update(node.names)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            found.add(node.name)
+        elif isinstance(node, (*FUNCTIONS, ast.ClassDef)):
+            found.add(node.name)
+        if not isinstance(node, SCOPES):
+            queue.extend(ast.iter_child_nodes(node))
+    return found - shared
+
+
+def list_references(top, skipped, imports, stars):
+    """Lists how a part reaches others: `own` for a name of the file, `file` for a name of another one, and `member` for a member of some value."""
+    found = []
+
+    def name_file(source):
+        """`from . import clock` and `import clock` both give the file `clock`."""
+        module, item = source.split(":")
+        return item.split(".")[-1], module.split(".")[-1]
+
+    def visit(node, hidden):
+        if isinstance(node, SCOPES):
+            hidden = hidden | list_locals(node)
+        if isinstance(node, ast.Name) and node.id not in hidden:
+            if node.id in imports:
+                item, module = name_file(imports[node.id][0])
+                found.append(("file", item, ""))
+                if module:
+                    found.append(("file", module, item))
+            else:
+                found.append(("own", "", node.id))
+                found.extend(("file", star, node.id) for star in stars)
+        elif isinstance(node, ast.Attribute):
+            owner, first = node.value, node.value
+            while isinstance(first, ast.Attribute):
+                first = first.value
+            if isinstance(first, ast.Name) and first.id in imports and first.id not in hidden:
+                found.append(("file", owner.attr if isinstance(owner, ast.Attribute) else name_file(imports[first.id][0])[0], node.attr))
+            found.append(("member", "", node.attr))
+        for child in ast.iter_child_nodes(node):
+            if id(child) not in skipped:
+                visit(child, hidden)
+
+    visit(top, frozenset())
+    return [{"kind": kind, "name": name, **({"file": file} if kind == "file" else {})} for kind, file, name in dict.fromkeys(found)]
+
+
 def list_drafts(text):
     tree = ast.parse(text)
     places = Places(text)
     docstrings = list_docstrings(tree)
-    imports, named, rest = {}, [], []
+    imports, stars, named, rest = {}, [], [], []
     for node in tree.body:
         targets = list_targets(node)
         if isinstance(node, (ast.Import, ast.ImportFrom)):
@@ -128,6 +195,7 @@ def list_drafts(text):
             for item in node.names:
                 if item.name == "*":
                     rest.append(node)
+                    stars.append(source.split(".")[-1])
                 else:
                     imports[item.asname or item.name.split(".")[0]] = (f"{source}:{item.name}", node)
         elif isinstance(node, ast.ClassDef):
@@ -153,7 +221,7 @@ def list_drafts(text):
         used = [imports[word][0] for word in sorted(words) if word in imports]
         # `from limits import most as limit` uses `most`, and the code says only `limit`.
         words.update(source.split(":")[1].split(".")[-1] for source in used)
-        return {"name": name, "spans": [places.span(node) for node in nodes], "origin": "\0".join(used), "words": sorted(words), "literals": sorted(literals)}
+        return {"name": name, "spans": [places.span(node) for node in nodes], "origin": "\0".join(used), "words": sorted(words), "literals": sorted(literals), "references": [item for node in nodes for item in list_references(node, docstrings | inner, imports, stars)]}
 
     counts, drafts = {}, []
     if rest:
@@ -165,7 +233,9 @@ def list_drafts(text):
     words = {word for draft in drafts for word in draft["words"]}
     for name, (source, node) in imports.items():
         if name not in words and name not in counts and getattr(node, "module", "") != "__future__":
-            drafts.append({"name": name, "spans": [], "origin": source, "words": [source.split(":")[1].split(".")[-1]], "literals": []})
+            module, item = source.split(":")
+            item = item.split(".")[-1]
+            drafts.append({"name": name, "spans": [], "origin": source, "words": [item], "literals": [], "references": [{"kind": "file", "file": item, "name": ""}, {"kind": "file", "file": module.split(".")[-1], "name": item}]})
     uses = {part for source, _ in imports.values() for part in source.replace(":", ".").split(".") if part}
     return {"uses": sorted(uses), "drafts": drafts, "layout": keep_same(text, tree, list_layout(text, places), places)}
 

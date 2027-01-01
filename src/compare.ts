@@ -210,6 +210,10 @@ export const updatePages = ({ config, pages }: Project, { entries, commands }: A
   return { problems, texts: new Map([...texts].map(([name, parts]) => [name, parts.join("")])) };
 };
 
+/** What makes another version of `1.2.0`, such as in `1.2.0-rc.1`. In `1.2.0-linux.zip`, it is the same version. */
+const GOES_ON = /^(?:\w|\+|\.\d|-(?:\d|(?:alpha|beta|canary|dev|next|nightly|pre|preview|rc|snapshot)(?![a-z])))/i;
+const ARCHIVE = /(?:\.(?:tgz|zip|whl|exe|dmg|msi|deb|rpm|apk|tar(?:\.\w+)?))?[.+-]*$/i;
+
 /** A page can name the file of a release, and each release gives it another name. */
 export const checkVersions = ({ repository, pages, files }: Project): readonly string[] => {
   const text = files.find(({ path }) => path === "package.json")?.text;
@@ -220,7 +224,7 @@ export const checkVersions = ({ repository, pages, files }: Project): readonly s
 
   return pages.flatMap(({ sections }) =>
     sections.flatMap(({ key, text: own }) =>
-      [...own.matchAll(new RegExp(`${escape(name)}[-@]v?(\\d+\\.\\d+\\.\\d+)`, "g"))].filter(([, found]) => found !== version).map(([found]) => `${key}: ${found} is wrong, the version is ${version}`),
+      [...own.matchAll(new RegExp(`${escape(name)}[-@]v?(\\d+\\.\\d+\\.\\d+[\\w.+-]*)`, "g"))].filter(([, found = ""]) => !found.startsWith(version) || GOES_ON.test(found.slice(version.length))).map(([found]) => `${key}: ${found.replace(ARCHIVE, "")} is wrong, the version is ${version}`),
     ),
   );
 };

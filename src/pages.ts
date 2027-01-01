@@ -52,12 +52,20 @@ const isAlmost = (word: string, right: string) => {
   return word === right || end.slice(1) === rightEnd || end === rightEnd.slice(1) || (end.slice(1) === rightEnd.slice(1) && start > 0) || (end.slice(2) === rightEnd.slice(2) && end[0] === rightEnd[1] && end[1] === rightEnd[0]);
 };
 
+/** Something that only a marker has after the colon, such as `main.ts#rate`, `src/limits` or `none`. */
+const PLACES = /^(?:none|[\w./*-]*(?:[/#][\w.*:-]+|\.(?:[cm]?[jt]sx?|json|qml|py|ya?ml|toml))(?:\s*,|\s*$))/;
+
 /** Finds the comments that someone meant as a marker, also with a mistake in them, such as `<!-- also-code: a -->`, `<!-- cdoe: a -->` or `<!-- code a -->`. */
 const isMarkerLike = (html: string) =>
   [...html.matchAll(/<!--([^]*?)(?:-->|$)/g)].some(([, comment = ""]) => {
-    const [, word] = /^\s*([a-z][a-z\s_-]*?)\s*[:=]/i.exec(comment) ?? [];
+    const [, text, after = ""] = /^\s*([a-z][a-z\s_-]*?)\s*[:=]\s*([^]*)$/i.exec(comment) ?? [];
 
-    if (word !== undefined) return MARK_WORDS.some((right) => isAlmost(word.toLowerCase().replace(/[\s_-]/g, ""), right));
+    if (text !== undefined) {
+      const word = text.toLowerCase().replace(/[\s_-]/g, "");
+
+      // `mode: dark` is another word, and `xode: main.ts` is not.
+      return MARK_WORDS.some((right) => isAlmost(word, right) || (word.slice(1) === right.slice(1) && PLACES.test(after)));
+    }
 
     const [, names] = /^\s*(?:apis?|(?:also[\s_-]*)?codes?)(?![\w-])([^]*)$/i.exec(comment) ?? [];
 

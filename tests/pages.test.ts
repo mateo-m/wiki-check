@@ -174,6 +174,9 @@ test.each([
   "<!-- code = a -->\n",
   "<!-- also code a, b -->\n",
   "<!-- code: a\n",
+  "<!-- xode: main.ts#rate -->\n",
+  "<!-- xode: src/main.ts, src/limit.ts -->\n",
+  "<!-- aode: none -->\n",
 ])("no marker is skipped: %j", (text) => {
   expect(() => readPage("Home", text)).toThrow("is not a marker");
 });
@@ -182,7 +185,7 @@ test.each(["<!-- code: none, a -->\n", "<!-- code: none -->\n\n<!-- also code: a
   expect(() => readPage("Home", text)).toThrow("none");
 });
 
-test.each(["<!-- Code sample for the docs -->\n", "<!-- TODO: write more -->\n", "<!-- note: the code is old -->\n", "<!-- codename one -->\n"])("a comment is no marker: %j", (text) => {
+test.each(["<!-- Code sample for the docs -->\n", "<!-- TODO: write more -->\n", "<!-- note: the code is old -->\n", "<!-- codename one -->\n", "<!-- mode: dark -->\n", "<!-- node: 20 -->\n", "<!-- node: runs on 20.1 or later -->\n"])("a comment is no marker: %j", (text) => {
   expect(readPage("Home", text).sections[0]?.marks).toBe(null);
 });
 
@@ -195,6 +198,59 @@ test("a script that makes the package uses no file that wiki.json ignores", () =
   const problems = listProblems(read()).filter((problem) => problem.includes("to make what users get"));
 
   expect(problems).toEqual([expect.stringContaining("wiki.json ignores tools/build.ts, and the script bundle"), expect.stringContaining("wiki.json ignores settings.json, and the script bundle")]);
+});
+
+describe("a script that makes the package", () => {
+  const listFor = (build: string) => {
+    change("package.json", '"wind:all"', `"build":${JSON.stringify(build)},"bundle":"bun tools/build.ts","bun":"bun tools/try.ts","wind:all"`);
+    for (const path of ["tools/build.ts", "tools/try.ts"]) write(path, "export {};\n");
+    change("wiki.json", '"tests"', '"tests","tools"');
+
+    return listProblems(read()).flatMap((problem) => /ignores (\S+), .* to make what users get/.exec(problem)?.[1] ?? []);
+  };
+
+  test.each([
+    'bun "tools/build.ts"',
+    "bun 'tools/build.ts'",
+    "bun ./tools/build.ts&&echo ok",
+    "echo ok;bun ./tools/build.ts",
+    "CI=1 bun tools/build.ts",
+    "bun run bundle",
+    'bun run "bundle"',
+    "bun bundle&&echo ok",
+    "npm run bundle -- --fast",
+    "tsc --plugin=tools/build.ts",
+    'concurrently "bun run bundle" "echo ok"',
+  ])("uses a file in %s", (build) => {
+    expect(listFor(build)).toEqual(["tools/build.ts"]);
+  });
+
+  test.each(["bun main.ts --mode bundle", "bun main.ts bundle", "echo bundle", "bun test"])("uses none in %s", (build) => {
+    expect(listFor(build)).toEqual([]);
+  });
+});
+
+describe("the version in the name of a release", () => {
+  const findWrong = (version: string, name: string) => {
+    change("package.json", '"1.2.0"', JSON.stringify(version));
+    change(".wiki/Types.md", "A `Hand` is", `Get ${name} now. A \`Hand\` is`);
+
+    return listProblems(read()).flatMap((problem) => /: (\S+) is wrong, the version/.exec(problem)?.[1] ?? []);
+  };
+
+  test.each([["1.2.0", "clock-1.2.0.tgz"], ["1.2.0", "clock@v1.2.0."], ["1.2.0", "clock-1.2.0-linux-x64.zip"], ["1.2.0-rc.1", "clock-1.2.0-rc.1.tgz"], ["1.2.0-rc.1+5", "clock-1.2.0-rc.1+5.zip"]])("%s fits %s", (version, name) => {
+    expect(findWrong(version, name)).toEqual([]);
+  });
+
+  test.each([
+    ["1.2.0", "clock-1.2.0-rc.1.tgz", "clock-1.2.0-rc.1"],
+    ["1.2.0", "clock-1.2.01.zip", "clock-1.2.01"],
+    ["1.2.0", "clock-1.2.0+5.zip", "clock-1.2.0+5"],
+    ["1.2.0-rc.1", "clock-1.2.0.tgz", "clock-1.2.0"],
+    ["1.2.0-rc.1", "clock-1.2.0-rc.10.tar.gz", "clock-1.2.0-rc.10"],
+  ])("%s does not fit %s", (version, name, wrong) => {
+    expect(findWrong(version, name)).toEqual([wrong]);
+  });
 });
 
 test("a marker in code is only text", () => {

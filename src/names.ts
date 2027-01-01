@@ -1,7 +1,7 @@
 import ts from "typescript";
 
 import type { Api } from "./api.js";
-import { type QmlMember, type QmlObject, parseQml } from "./qml.js";
+import { type QmlMember, type QmlObject, listMembers, parseQml } from "./qml.js";
 
 /** The names that a piece of JavaScript takes from outside, and the first member that it reads from each one. */
 type Free = { readonly names: ReadonlySet<string>; readonly members: ReadonlySet<string> };
@@ -22,7 +22,7 @@ const BUILT_IN: ReadonlyMap<string, Readonly<Record<string, readonly string[]>>>
 export const CLOSED_TYPES = new Set(["Component", "Connections", "ListElement", "PropertyChanges", "AnchorChanges", "ParentChange"]);
 
 const hasMistake = (source: ts.SourceFile) => ((source as unknown as { readonly parseDiagnostics?: readonly unknown[] }).parseDiagnostics?.length ?? 0) > 0;
-const parse = (code: string) => ts.createSourceFile("example.ts", code, ts.ScriptTarget.ESNext, true);
+export const parse = (code: string) => ts.createSourceFile("example.ts", code, ts.ScriptTarget.ESNext, true);
 
 /** Knows what each name in one piece of code stands for, without the types of any library. */
 const createProgram = (source: ts.SourceFile) =>
@@ -127,7 +127,7 @@ const isFunction = ({ statements: [first] }: ts.SourceFile) => {
 };
 
 /** A value is an expression or, in a handler, a list of statements. */
-const parseValue = (value: string) => {
+export const parseValue = (value: string) => {
   const expression = parse(`(${value})`);
 
   return hasMistake(expression) ? parse(value) : expression;
@@ -175,18 +175,18 @@ export const addNameChecks = (text: string, place: string, { entries }: Api, ext
 
   const collect = (object: QmlObject) => {
     if (object.id) ids.set(object.id, object);
-    for (const { kind, name, parameters = [], child } of object.members) {
+    for (const { kind, name, parameters = [], child } of listMembers(object)) {
       if (kind === "signal") addSignal(name, parameters.map(readParameter));
       if (child) collect(child);
     }
   };
 
   const visit = (object: QmlObject, parent?: QmlObject): Free => {
-    const { type, open, members } = object;
+    const { type, open } = object;
     const names = new Set<string>();
     const chains = new Set<string>();
 
-    for (const member of members) {
+    for (const member of listMembers(object)) {
       const free = member.child ? visit(member.child, object) : readMember(object, member, text, { ids, entries, signals }, parent);
 
       for (const name of free.names) names.add(name);

@@ -49,6 +49,9 @@ const readForms = ({ name, usage }: Command): readonly Form[] => {
 
 const startsOption = (text: string) => /^--?[A-Za-z]/.test(text);
 
+/** What the reader of the program takes as an option. */
+const isOption = (arg: string, hasNegatives: boolean) => /^-./.test(arg) && !(hasNegatives && /^-(?:\d+|\d*\.\d+)$|\s/.test(arg));
+
 /** Compares a call with one form. `depth` is the number of subcommands that fit, such as 2 for `user add Ann` and `user add <name>`. */
 const compareForm = ({ options, words, hasNegatives }: Form, args: readonly string[]): { readonly depth: number; readonly problem: string | null } => {
   const given: string[] = [];
@@ -60,7 +63,12 @@ const compareForm = ({ options, words, hasNegatives }: Form, args: readonly stri
   for (let index = 0; index < args.length; index++) {
     const arg = args[index] ?? "";
 
-    if (!startsOption(arg) && (hasNegatives || !/^-\d/.test(arg))) {
+    // Everything behind it is a value.
+    if (arg === "--") {
+      given.push(...args.slice(index + 1));
+      break;
+    }
+    if (!isOption(arg, hasNegatives)) {
       given.push(arg);
       continue;
     }
@@ -81,7 +89,7 @@ const compareForm = ({ options, words, hasNegatives }: Form, args: readonly stri
     else if (option.hasValue && value === undefined) {
       index++;
       // Both take `-h` as the next option, and `-` as a value.
-      if (!args[index] || (hasNegatives ? /^-[^\d.]/ : /^-./).test(args[index] ?? "")) mistakes.push(/^-\d/.test(args[index] ?? "") ? `needs ${name}=${args[index]} for a value that starts with a dash` : `needs a value after ${name}`);
+      if (!args[index] || isOption(args[index] ?? "", hasNegatives)) mistakes.push(/^-\d/.test(args[index] ?? "") ? `needs ${name}=${args[index]} for a value that starts with a dash` : `needs a value after ${name}`);
     } else if (option.hasValue && value === "") mistakes.push(`needs a value after ${name}`);
   }
 
@@ -202,7 +210,7 @@ const isAlone = (usage: string, option: string) => new RegExp(`(?<![\\w-])${opti
 export const findCallProblem = (command: Command, args: readonly string[], isMention = false): string | null => {
   if (isMention && args.length === 0) return null;
   // These options stand alone or after a subcommand.
-  if (/^(?:--help|-h|--version)$/.test(args.at(-1) ?? "") && isAlone(command.usage, args.at(-1) ?? "") && !args.slice(0, -1).some(startsOption)) return null;
+  if (/^(?:--help|-h|--version)$/.test(args.at(-1) ?? "") && isAlone(command.usage, args.at(-1) ?? "") && !args.slice(0, -1).some((arg) => arg === "--" || startsOption(arg))) return null;
 
   // Brackets show an optional part, as in the usage text itself.
   const plain = args.filter((arg) => !/^(?:\[|\]|\[?\.\.\.\]?)$/.test(arg)).map((arg) => arg.replace(/^\[|\]$/g, ""));

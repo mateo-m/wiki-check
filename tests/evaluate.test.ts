@@ -81,7 +81,7 @@ Rectangle {
     expect(listTexts(FILE)).not.toContain(FILE.replace(find, replace));
   });
 
-  test.each([["property real size: 2.5", "property int size: 2.5"], ["property var size: 2", "property string size: 2"], ['property color shade: "red"', 'property color shade: "red2"']])("%s", (line, wrong) => {
+  test.each([["property real size: 2.5", "property int size: 2.5"], ["property var size: 2", "property string size: 2"], ['property color shade: "red"', 'property color shade: "red2"'], ['property date today: "2026-01-01"', 'property date today: "2026-01-01x"']])("%s", (line, wrong) => {
     const file = FILE.replace("property bool open", `property bool open; ${line}`);
 
     expect(listTexts(file)).not.toContain(file.replace(line, wrong));

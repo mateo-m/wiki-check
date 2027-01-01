@@ -1,11 +1,11 @@
 import { type Token, tokenize } from "./tokens.js";
 
 export type QmlMember = {
-  readonly kind: "property" | "signal" | "method" | "enum" | "binding" | "object" | "other";
+  readonly kind: "property" | "signal" | "method" | "enum" | "binding" | "object" | "group" | "other";
   readonly name: string;
   readonly start: number;
   readonly end: number;
-  /** Without the members of a child. */
+  /** Without the members of a child or a group. */
   readonly tokens: readonly Token[];
   readonly type?: string;
   readonly modifiers?: readonly string[];
@@ -13,10 +13,15 @@ export type QmlMember = {
   readonly value?: string | undefined;
   /** As they are in the file, such as `int count` in a signal. */
   readonly parameters?: readonly string[];
+  /** The object that the member holds. In a group such as `anchors { left: … }`, it has no type. */
   readonly child?: QmlObject;
 };
 
 export type QmlObject = { readonly type: string; readonly id: string | null; /** The place behind the open bracket. */ readonly open: number; readonly members: readonly QmlMember[] };
+
+/** The members of an object, with those of a group under their full names. `anchors { left: a }` is the same as `anchors.left: a`. */
+export const listMembers = ({ members }: Pick<QmlObject, "members">): readonly QmlMember[] =>
+  members.flatMap((member) => (member.kind === "group" && member.child ? listMembers(member.child).map((inner) => ({ ...inner, name: `${member.name}.${inner.name}` })) : [member]));
 
 const OPEN = new Set(["{", "(", "["]);
 const CLOSE = new Set(["}", ")", "]"]);
@@ -87,6 +92,21 @@ export const parseQml = (text: string): { readonly header: readonly Token[]; rea
     return peek(offset + 1) === "{" || (peek(offset + 1) === "on" && isWord(offset + 2));
   };
 
+  /** Reads what is between the open bracket at the position and the one that closes it. */
+  const readMembers = () => {
+    const open = tokens[position]?.end ?? text.length;
+    const members: QmlMember[] = [];
+
+    position++;
+    while (position < tokens.length && peek() !== "}") {
+      if (peek() === ";" || peek() === ",") position++;
+      else members.push(readMember());
+    }
+    position++;
+
+    return { open, members };
+  };
+
   const readObject = (): QmlObject & { readonly head: readonly Token[]; readonly target: string | null } => {
     const start = position;
     const type = readPath();
@@ -98,18 +118,7 @@ export const parseQml = (text: string): { readonly header: readonly Token[]; rea
     }
 
     const head = tokens.slice(start, position);
-    const open = tokens[position]?.end ?? text.length;
-
-    position++;
-
-    const members: QmlMember[] = [];
-
-    while (position < tokens.length && peek() !== "}") {
-      if (peek() === ";" || peek() === ",") position++;
-      else members.push(readMember());
-    }
-    position++;
-
+    const { open, members } = readMembers();
     const id = members.find(({ kind, name }) => kind === "binding" && name === "id");
 
     return { type, open, id: id?.value ?? null, members: members.filter((member) => member !== id), head: [...head, ...(id?.tokens ?? [])], target };
@@ -222,9 +231,10 @@ export const parseQml = (text: string): { readonly header: readonly Token[]; rea
         return { kind: "binding", name, start: place, end: getEnd(), tokens: finish(), value };
       }
       if (peek() === "{") {
-        skipBrackets();
+        const head = finish();
+        const group = readMembers();
 
-        return { kind: "other", name, start: place, end: getEnd(), tokens: finish() };
+        return { kind: "group", name, start: place, end: getEnd(), tokens: head, child: { type: "", id: null, ...group } };
       }
     }
 

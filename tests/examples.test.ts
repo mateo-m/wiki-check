@@ -43,6 +43,8 @@ describe("a wrong example", () => {
     ["a name in a handler that runs later", ".wiki/Types.md", "## Time", "```qml\nTimer { interval: 100; running: true; onTriggered: absent.fire() }\n```\n\n## Time", "absent is not defined"],
     ["a name in a function that nothing calls", ".wiki/Types.md", "Math.round(now)", "new MissingHttp()", "MissingHttp is not defined"],
     ["a name that a binding does not find", ".wiki/Types.md", "## Time", "```qml\nText { text: absent.name }\n```\n\n## Time", "absent is not defined"],
+    ["a name in a group", ".wiki/Types.md", "## Time", "```qml\nItem { anchors { left: enabled ? parent.left : missing.left } }\n```\n\n## Time", "missing is not defined"],
+    ["a name in a group inside another one", ".wiki/Types.md", "## Time", "```qml\nItem { Rectangle { border { color: false ? absent : 'red' } } }\n```\n\n## Time", "absent is not defined"],
     ["an attached type that does not exist", ".wiki/Types.md", "## Time", "```qml\nItem { id: hand; property var place: hand.Windoo }\n```\n\n## Time", "Windoo is not defined"],
     ["a name of an inner function", ".wiki/Types.md", "## Time", "```qml\nItem { function go() { function nested(missing) { return missing; } return missing.fire(nested); } }\n```\n\n## Time", "missing is not defined"],
     ["a name that only another signal gives", ".wiki/Types.md", "## Time", "```qml\nTimer { onTriggered: mouse.never() }\n```\n\n## Time", "mouse is not defined"],

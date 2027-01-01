@@ -5,7 +5,8 @@ import { readRepositoryLink } from "./compare.js";
 import type { Config } from "./config.js";
 import type { Section } from "./pages.js";
 import { type Project, isLayoutPage, matchPart, matchPath } from "./project.js";
-import { type CodeFile, type CodeSymbol, DEFAULT_IMPORT, quoteKey } from "./symbols.js";
+import { createReferences, getLast, getOwnName, group, removeCount } from "./references.js";
+import { type CodeFile, type CodeSymbol, quoteKey } from "./symbols.js";
 import { tokenize } from "./tokens.js";
 import { findCallProblem, readCall, readWords, splitCommands, splitWords } from "./usage.js";
 
@@ -35,26 +36,8 @@ const FREE: Finding = { symbols: [], isFree: true };
 
 const createFinding = (symbols: readonly CodeSymbol[]): Finding => ({ symbols, isFree: symbols.length === 0 });
 
-const group = <T>(items: readonly T[], listKeys: (item: T) => Iterable<string>) => {
-  const groups = new Map<string, T[]>();
-
-  for (const item of items) {
-    for (const key of new Set(listKeys(item))) {
-      const list = groups.get(key);
-
-      if (list) list.push(item);
-      else groups.set(key, [item]);
-    }
-  }
-
-  return groups;
-};
-
-const removeCount = (name: string) => name.replace(/:\d+(?=\.|$)/g, "");
-const getOwnName = ({ id }: CodeSymbol) => removeCount(id.split("#")[1] ?? "");
 /** The same words as a title and as a name, such as `time limit` for `TIME_LIMIT` and `timeLimit`. */
 const simplify = (text: string) => text.replace(/^is(?=\p{Lu})/u, "").toLowerCase().replace(/^(?:the|an?)\s+/, "").replace(/[^\p{L}\p{N}]/gu, "");
-const getLast = (name: string) => name.split(".").at(-1) ?? name;
 
 /** The last key of a setting, such as `@types/bun` in `package.json#devDependencies."@types/bun"`. */
 const getLastKey = (id: string) => /"((?:[^"\\]|\\.)*)"$/.exec(id)?.[1] ?? getLast(id);
@@ -441,57 +424,6 @@ const listRuns = (code: string): readonly string[] => {
   }
 };
 
-const getStem = (path: string) => basename(path).replace(/(?<=.)\.[^.]*$/, "");
-
-const ENDINGS = ["", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json", ".qml", ".py"];
-
-/** Finds the files that a piece of code means, such as `./limit.js` for `limit.ts` beside it. */
-const createResolver = (paths: ReadonlySet<string>) => {
-  // `import "./clock"` and `from . import clock` can mean the index file in a folder.
-  const byStem = group([...paths], (path) => [getStem(path), ...(/^(?:index|__init__)$/.test(getStem(path)) ? [basename(posix.dirname(path))] : [])]);
-
-  return (from: string, text: string): readonly string[] => {
-    const place = posix.join(posix.dirname(from), text);
-    const places = [place, place.replace(/\.([cm]?)js(x?)$/, ".$1ts$2"), place.replace(/\.js$/, ".tsx")];
-    // A word such as `Hand` has no place, and neither does the name of a package.
-    const exact = /[./]/.test(text) ? [...places.flatMap((start) => ENDINGS.map((ending) => `${start}${ending}`)), ...ENDINGS.map((ending) => posix.join(place, `index${ending}`))].find((path) => paths.has(path)) : undefined;
-
-    return exact === undefined ? (byStem.get(getStem(text)) ?? []) : [exact];
-  };
-};
-
-/** Adds the files whose names a file gives to others with `export *`. */
-const addPassed = (uses: readonly string[], passes: ReadonlyMap<string, readonly string[]>): ReadonlySet<string> => {
-  const all = new Set(uses);
-
-  // The loop also reaches the files that it adds.
-  for (const path of all) for (const other of passes.get(path) ?? []) all.add(other);
-
-  return all;
-};
-
-/** Tells which symbols each one uses. */
-const createReferences = (code: readonly CodeFile[]) => {
-  const files = new Map(code.map((file) => [file.path, file]));
-  const resolve = createResolver(new Set(files.keys()));
-  const passes = new Map(code.map(({ path, passes: own = [] }) => [path, own.flatMap((text) => resolve(path, text))]));
-  const uses = new Map(code.map((file) => [file.path, addPassed([...file.uses].flatMap((text) => resolve(file.path, text)), passes)]));
-  const byLast = group(
-    code.flatMap(({ symbols }) => symbols).filter(({ isDeclared, isDefault }) => isDeclared || isDefault),
-    (symbol) => [getLast(getOwnName(symbol)) || getStem(symbol.file), ...(symbol.isDefault ? [DEFAULT_IMPORT] : [])],
-  );
-
-  // Only the root of a QML file has names that other files can use, and a word such as `delete` alone does not say whose member it is.
-  const isShared = (symbol: CodeSymbol) => !getOwnName(symbol).includes(".");
-
-  return ({ id, file, words }: CodeSymbol): readonly CodeSymbol[] => {
-    // A class is also its members.
-    const members = file.endsWith(".qml") || !id.includes("#") ? [] : (files.get(file)?.symbols.filter((other) => other.id.startsWith(`${id}.`)) ?? []);
-
-    return [...members, ...[...words].flatMap((word) => (byLast.get(word) ?? []).filter((other) => other.id !== id && (other.file === file || (isShared(other) && uses.get(file)?.has(other.file)))))];
-  };
-};
-
 export const tieSections = (project: Project, code: readonly CodeFile[], api: Api): Ties => {
   const { config } = project;
   const lookup = createLookup(project, code, api);
@@ -642,7 +574,7 @@ export const tieSections = (project: Project, code: readonly CodeFile[], api: Ap
   }
 
   const { isIgnored, isIgnoredPart } = lookup;
-  const findReferences = createReferences(code.filter(({ path }) => !isIgnored(path)));
+  const references = createReferences(code.filter(({ path }) => !isIgnored(path)));
   const covered = new Set([...direct.values()].flatMap((tied) => [...tied.keys()]));
   /** The symbols that need no other section. */
   const placed = new Set(described);
@@ -658,7 +590,7 @@ export const tieSections = (project: Project, code: readonly CodeFile[], api: Ap
     const near = new Set(queue.filter((symbol) => namedBy.get(key)?.has(symbol)));
 
     for (let symbol = queue.pop(); symbol; symbol = queue.pop()) {
-      for (const other of findReferences(symbol)) {
+      for (const other of references.list(symbol)) {
         if (found.has(other) || described.has(other)) continue;
         if (loose.has(other) && !near.has(symbol)) continue;
         found.set(other, `used by ${symbol.name}`);
@@ -680,7 +612,7 @@ export const tieSections = (project: Project, code: readonly CodeFile[], api: Ap
 
   for (const [file, own] of group(homes, (home) => [home.file])) {
     const names = new Set(own.map(({ name }) => name.split(".")[0]));
-    const rest = code.find(({ path }) => path === file)?.symbols.filter((symbol) => symbol.isCode && !placed.has(symbol)) ?? [];
+    const rest = code.find(({ path }) => path === file)?.symbols.filter((symbol) => symbol.isCode && !placed.has(symbol) && !loose.has(symbol)) ?? [];
     const [name = ""] = names;
 
     if (names.size > 1 || rest.length === 0) continue;
@@ -706,7 +638,7 @@ export const tieSections = (project: Project, code: readonly CodeFile[], api: Ap
   for (const name of lookup.external) if (!lookup.usedExternal.has(name)) problems.push(`wiki.json lists ${name} in external, and no page needs it`);
 
   const listFurther = (ids: readonly string[]) => {
-    const users = group(lookup.all.flatMap((symbol) => findReferences(symbol).map((used) => ({ symbol, used }))), ({ used }) => [used.id]);
+    const users = group(lookup.all.flatMap((symbol) => references.listPossible(symbol).map((used) => ({ symbol, used }))), ({ used }) => [used.id]);
     const found = new Set(ids);
     const files = ids.map((id) => id.split("#")[0] ?? id);
     const keys = new Set([...mentioned].filter(([, paths]) => files.some((file) => paths.has(file))).map(([key]) => key));

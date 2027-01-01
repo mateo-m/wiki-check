@@ -64,6 +64,22 @@ test("the reader of Python takes a negative number as a value", () => {
   expect(findCallProblem(command, ["--zone", "-x", "2"])).toBe("needs a value after --zone");
 });
 
+test.each<[readonly string[], string | null, string | null]>([
+  // The reader of Node.js takes each word with a dash in front as an option.
+  [["-5"], "has no option -5", null],
+  [["-.5"], "has no option -.5", null],
+  [["-5.5"], "has no option -5.5", null],
+  [["-"], null, null],
+  [["--", "-5"], null, null],
+  [["--", "--zone"], null, null],
+  [["--", "--help"], null, null],
+  [["2", "--", "-5"], "does not know -5", "does not know -5"],
+  [["--zone", "--", "2"], "needs a value after --zone", "needs a value after --zone"],
+])("the options and values in %j", (args, node, python) => {
+  expect(findCallProblem({ name: "clock", usage: "Usage: clock [--zone <zone>] <hours>" }, args)).toBe(node);
+  expect(findCallProblem({ name: "clock", usage: "usage: clock [-h] [--zone ZONE] hours" }, args)).toBe(python);
+});
+
 test.each(["clock", "clock make", "clock user add"])("a sentence can name %s", (line) => {
   expect(findProblem(line, true)).toBeNull();
 });

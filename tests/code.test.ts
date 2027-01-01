@@ -176,6 +176,12 @@ describe("code that one section has only through a whole file or a title", () =>
     expect(listAbout("src/limit.ts#HOURS")).toEqual(["Home"]);
   });
 
+  test("does not go to a section only because it is in the same file", () => {
+    expect(listAbout("qml/Hand.qml#Item.inside")).toEqual(["Types#hand"]);
+    change(".wiki/Home.md", "package.json, qml/qmldir", "package.json, qml/qmldir, qml/Hand.qml");
+    expect(listAbout("qml/Hand.qml#Item.inside")).toEqual(["Home"]);
+  });
+
   test("belongs only to a section that names it", () => {
     change(".wiki/Home.md", "package.json, qml/qmldir", "package.json, qml/qmldir, src/limit.ts#LIMIT");
     expect(listAbout("src/limit.ts#LIMIT")).toEqual(["Home"]);

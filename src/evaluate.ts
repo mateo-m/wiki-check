@@ -81,6 +81,8 @@ const damageQml = (part: string, before: string, after: string, others: readonly
   if (isName && (/^(?:\.\w+)*\s*:/.test(after) || /\bon\s+$|\balias\b/.test(line) || /^\s*signal\b/.test(line))) return null;
   if (/^["']/.test(part) && /(?:color\w*|\bproperty\s+color\s+\w+)\s*:\s*$/i.test(before)) return part.slice(1, -1) === "teal" ? '"navy"' : '"teal"';
 
+  if (/^["']/.test(part) && /\bproperty\s+date\s+\w+\s*:\s*$/.test(before)) return part.slice(1, -1) === "2001-02-03" ? '"2002-03-04"' : '"2001-02-03"';
+
   return damage(part, others.filter((name) => !Object.hasOwn(QML_TYPES, name)));
 };
 

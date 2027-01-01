@@ -3,7 +3,9 @@ import { basename, extname, join } from "node:path";
 import ts from "typescript";
 
 import { type Edit, type Piece, findFirst, listLayout, rewrite, sortEdits } from "./layout.js";
-import { type QmlObject, parseQml } from "./qml.js";
+import { getTypeName, parse, parseValue } from "./names.js";
+import { type QmlMember, type QmlObject, parseQml } from "./qml.js";
+import { type FreeName, type Origin, type Reference, createScriptReader, keepOnce, listFreeNames } from "./scopes.js";
 import { type Token, tokenize } from "./tokens.js";
 
 /** A part of the code with a name. The text of a file that has no name of its own is a symbol with the path of the file. */
@@ -17,8 +19,10 @@ export type CodeSymbol = {
   readonly lastLine: number;
   /** Changes with everything in the part, except what the reader of the language leaves out too. */
   readonly hash: string;
-  /** The names that it uses. */
+  /** All names in it. */
   readonly words: ReadonlySet<string>;
+  /** The names with which it reaches other parts. */
+  readonly references: readonly Reference[];
   /** The texts and numbers in it. */
   readonly literals: ReadonlySet<string>;
   /** `false` for the settings in a data file, which have names that other code does not use. */
@@ -38,6 +42,8 @@ export type CodeFile = {
   readonly uses: ReadonlySet<string>;
   /** The files whose names it gives to others with `export *`, as the code writes them. */
   readonly passes?: readonly string[];
+  /** The type that the root of a QML file extends. */
+  readonly base?: string;
   /** `true` when nothing can read the parts of the file, so it is one part. */
   readonly isOpaque?: boolean;
   /** Why a file that should have parts has none. */
@@ -67,6 +73,7 @@ type Draft = {
   /** What else decides what the part is, such as the file that an export comes from. */
   readonly origin?: string;
   readonly words?: ReadonlySet<string>;
+  readonly references?: readonly Reference[];
   readonly literals?: ReadonlySet<string>;
   readonly isCode?: boolean;
   readonly isDeclared?: boolean;
@@ -108,8 +115,8 @@ const splitFile = ({ path, text }: SourceFile, drafts: readonly Draft[], layout:
 
   return {
     rest: createHashOf(write(-1, text.length + 1)),
-    symbols: drafts.map(({ id, name, spans, origin = "", words = NO_WORDS, literals = NO_WORDS, isCode = true, isDeclared = true, isDefault = false }): CodeSymbol => ({
-      ...{ id, file: path, name: name || basename(path), words, literals, isCode, isDeclared, isDefault },
+    symbols: drafts.map(({ id, name, spans, origin = "", words = NO_WORDS, references = [], literals = NO_WORDS, isCode = true, isDeclared = true, isDefault = false }): CodeSymbol => ({
+      ...{ id, file: path, name: name || basename(path), words, references, literals, isCode, isDeclared, isDefault },
       ...{ line: countLine(text, spans[0]?.[0] ?? 0), lastLine: countLine(text, spans.at(-1)?.[1] ?? 0) },
       hash: createHashOf([...spans.map(([start, end]) => write(start, end)), origin].join("\0")),
     })),
@@ -146,13 +153,27 @@ const listDirectives = (text: string) => {
 };
 
 /** A comment that changes the program, or what a compiler or a bundler makes of it, such as `@jsx h`, `@__PURE__` or a license that stays in the bundle. */
-const INSTRUCTION = /[@#]__\w+__|(?:^|\n)[\s/*]*@(?:ts-|vite-|internal)|^\/\*[^]*@jsx|@(?:preserve|license|cc_on)|\b(?:webpack|turbopack)[A-Z]\w*\s*:|^\/\*!|^\/\/\/\s*<|^\/\/[#@]\s*source\w+=/;
+const INSTRUCTION = /[@#]__\w+__|(?:^|\n)[\s/*]*@(?:ts-|vite-|internal)|^\/\*[^]*@jsx|@(?:preserve|license|cc_on)|\b(?:webpack|turbopack)[A-Z]\w*\s*:|^\/[/*]!|^\/\/\/\s*<|^\/\/[#@]\s*source\w+=/;
+/** The notice of an author, which goes to the users with the file. */
+const LEGAL_NOTICE = /\bcopyright\b|©|\bSPDX-|\blicensed under\b|\bpermission is hereby granted\b|\b(?:MIT|BSD|Apache|ISC)[\w\s.-]* licen[cs]e\b/i;
 /** A bundler reads these in front of a call, so they are a part of it. */
 const CALL_INSTRUCTION = /[@#]__\w+__/;
 
-/** Finds the comments with instructions in the space between two parts of the code. */
-const listInstructions = (text: string, from: number, to: number, pattern = INSTRUCTION) =>
-  [...text.slice(from, to).matchAll(/\/\*[^]*?\*\/|\/\/[^\n\r\u2028\u2029]*/g)].filter(([comment]) => pattern.test(comment)).map(({ 0: comment, index }) => ({ start: from + index, end: from + index + comment.length }));
+/** Finds the comments with instructions or a license in the space between two parts of the code. */
+const listInstructions = (text: string, from: number, to: number, pattern = INSTRUCTION) => {
+  const space = text.slice(from, to);
+  // A license can go on in the comments of the next lines.
+  let licenseEnd = -1;
+
+  return [...space.matchAll(/\/\*[^]*?\*\/|\/\/[^\n\r\u2028\u2029]*/g)].flatMap(({ 0: comment, index }) => {
+    const end = index + comment.length;
+    const isLicense = pattern !== CALL_INSTRUCTION && (LEGAL_NOTICE.test(comment) || (licenseEnd >= 0 && comment.startsWith("//") && /^[ \t]*\n[ \t]*$/.test(space.slice(licenseEnd, index))));
+
+    if (isLicense) licenseEnd = end;
+
+    return isLicense || pattern.test(comment) ? [{ start: from + index, end: from + end }] : [];
+  });
+};
 
 const parseScript = (path: string, text: string) => {
   const directives = listDirectives(text);
@@ -164,7 +185,7 @@ const parseScript = (path: string, text: string) => {
 
 const hasMistake = (source: ts.SourceFile) => (source as unknown as { readonly parseDiagnostics: readonly unknown[] }).parseDiagnostics.length > 0;
 
-type Import = { readonly from: string; readonly name: string };
+type Import = { readonly from: string; readonly name: string; readonly origin: Origin };
 
 const listImports = (source: ts.SourceFile): ReadonlyMap<string, Import> => {
   const imports = new Map<string, Import>();
@@ -176,13 +197,13 @@ const listImports = (source: ts.SourceFile): ReadonlyMap<string, Import> => {
     const { name, namedBindings: bindings, isTypeOnly } = node.importClause;
     const kind = isTypeOnly ? "type " : "";
 
-    if (name) imports.set(name.text, { from: `${kind}default:${file}`, name: DEFAULT_IMPORT });
-    if (bindings && ts.isNamespaceImport(bindings)) imports.set(bindings.name.text, { from: `${kind}*:${file}`, name: bindings.name.text });
+    if (name) imports.set(name.text, { from: `${kind}default:${file}`, name: DEFAULT_IMPORT, origin: { file, name: DEFAULT_IMPORT } });
+    if (bindings && ts.isNamespaceImport(bindings)) imports.set(bindings.name.text, { from: `${kind}*:${file}`, name: bindings.name.text, origin: { file, name: "" } });
     if (bindings && ts.isNamedImports(bindings)) {
       for (const item of bindings.elements) {
         const own = (item.propertyName ?? item.name).text;
 
-        imports.set(item.name.text, { from: `${kind || (item.isTypeOnly ? "type " : "")}${own}:${file}`, name: own });
+        imports.set(item.name.text, { from: `${kind || (item.isTypeOnly ? "type " : "")}${own}:${file}`, name: own, origin: { file, name: own === "default" ? DEFAULT_IMPORT : own } });
       }
     }
   }
@@ -191,6 +212,9 @@ const listImports = (source: ts.SourceFile): ReadonlyMap<string, Import> => {
 };
 
 const isDefaultExport = (node: ts.Node) => ts.canHaveModifiers(node) && (ts.getModifiers(node)?.some(({ kind }) => kind === ts.SyntaxKind.DefaultKeyword) ?? false);
+
+/** `import "release.js" as Release` in QML and `.import "release.js" as Release` in its scripts give a file another name. */
+const listAliases = (text: string) => [...text.matchAll(/^\s*\.?import\s+"([^"]+\.m?js)"\s+as\s+(\w+)/gm)].map(([, file = "", alias = ""]): readonly [string, Origin] => [alias, { file, name: "" }]);
 
 const readScript = (file: SourceFile): CodeFile => {
   const { path, text } = file;
@@ -201,6 +225,9 @@ const readScript = (file: SourceFile): CodeFile => {
   const imports = listImports(source);
   const createName = nameOnce();
   const { tokens } = tokenize(text);
+  const origins = new Map([...[...imports].map(([name, { origin }]) => [name, origin] as const), ...listAliases(text)]);
+  const readName = createScriptReader(source, origins, DEFAULT_IMPORT);
+  const reached = listFreeNames(source).map((name) => ({ start: name.start, end: name.start, references: readName(name) })).sort((a, b) => a.start - b.start);
   const places: (Omit<Draft, "words" | "literals"> & { /** Such as `export { default as Timer }`. */ readonly isDefaultAgain?: boolean })[] = [];
   const passes: string[] = [];
   const rest: [number, number][] = directives.map(({ start, end }) => [start, end]);
@@ -241,18 +268,19 @@ const readScript = (file: SourceFile): CodeFile => {
   if (rest.length > 0) places.unshift({ id: path, name: "", spans: rest });
 
   const drafts = places.map((draft): Draft => {
-    const isInside = ({ start, end }: Token, spans: Draft["spans"]) => spans.some(([from, to]) => start >= from && end <= to);
+    const isInside = ({ start, end }: Pick<Token, "start" | "end">, spans: Draft["spans"]) => spans.some(([from, to]) => start >= from && end <= to);
     const own = draft.spans.flatMap(([from, to]) => tokens.slice(findFirst(tokens, from), findFirst(tokens, to)));
     const [[from, to] = [0, 0]] = draft.spans;
     const inner = places.filter((other) => other !== draft && draft.id.includes("#") && other.spans.every(([start, end]) => start >= from && end <= to));
     const { words, literals } = readWords(own.filter((token) => !inner.some(({ spans }) => isInside(token, spans))));
+    const references = keepOnce(draft.spans.flatMap(([from, to]) => reached.slice(findFirst(reached, from), findFirst(reached, to))).filter((item) => !inner.some(({ spans }) => isInside(item, spans))).flatMap((item) => item.references));
     const used = [...words].sort().flatMap((word) => imports.get(word) ?? []);
 
     // `import { limit as max }` uses `limit`, and the code says only `max`.
     for (const { name } of used) words.add(name);
     if (draft.isDefaultAgain) words.add(DEFAULT_IMPORT);
 
-    return { ...draft, words, literals, origin: [draft.origin ?? "", ...used.map(({ from: place }) => place)].join("\0") };
+    return { ...draft, words, references, literals, origin: [draft.origin ?? "", ...used.map(({ from: place }) => place)].join("\0") };
   });
 
   const layout = keepSame(text, listLayout(text, listPieces(source, pieces)), (other) => {
@@ -350,6 +378,56 @@ const hasPairs = (tokens: readonly Token[]) => {
   }) && open.length === 0;
 };
 
+/** An object around a part of a QML file, and its name as in `list.row`. */
+type Around = { readonly type: string; readonly place: string };
+
+const joinNames = (place: string, name: string) => (place === "" ? name : `${place}.${name}`);
+
+/** Tells what a member of a QML object reaches. The objects around it come from the inside to the outside. */
+const createQmlReader = (text: string, root: QmlObject) => {
+  const ids = new Map<string, Around>();
+  const aliases = new Map(listAliases(text));
+
+  const collect = (object: QmlObject, place: string) => {
+    if (object.id) ids.set(object.id, { type: getTypeName(object.type), place });
+    for (const { name, child } of object.members) if (child) collect(child, joinNames(place, name));
+  };
+
+  collect(root, "");
+
+  const findIn = (name: string) => ({ type, place }: Around): readonly Reference[] => [{ kind: "own", name: joinNames(place, name) }, { kind: "type", type, name }];
+  const nameType = (type: string): Reference => ({ kind: "type", type, name: "" });
+  const nameTypes = (words: string) => (words.match(/(?<![\w$])\p{Lu}[\w$]*/gu) ?? []).map(nameType);
+
+  return ({ kind, name, type, value, parameters = [], tokens, child }: QmlMember, around: readonly Around[], group: string): readonly Reference[] => {
+    const readName = ({ name: word, owner, file }: FreeName): readonly Reference[] => {
+      const alias = aliases.get(owner ?? word);
+      const object = ids.get(owner ?? word);
+
+      if (file !== undefined) return [{ kind: "file", file, name: word }];
+      if (alias) return [{ kind: "file", file: alias.file, name: owner === undefined ? "" : word }];
+      if (owner === undefined) return object ? [{ kind: "own", name: object.place }] : /^\p{Lu}/u.test(word) ? [nameType(word)] : around.flatMap(findIn(word));
+      if (object) return findIn(word)(object);
+
+      return [/^\p{Lu}/u.test(owner) ? { kind: "type", type: owner, name: word } : { kind: "member", name: word }];
+    };
+    const source = kind === "method" ? parse(text.slice(tokens[0]?.start, tokens.at(-1)?.end)) : value && kind !== "enum" ? parseValue(value) : null;
+    // `x: 1`, `delegate: Row {}` and `NumberAnimation on x` all set a property of the object around them.
+    const isPlain = kind === "object" && (tokens[0]?.text === "component" || name === child?.id || name === child?.type);
+    const [set = ""] = (group || (kind === "property" || kind === "signal" || kind === "method" || kind === "enum" || kind === "other" || isPlain ? "" : name.replace(/^.*\.on\./, ""))).split(".");
+    const [object] = around;
+
+    return keepOnce([
+      ...(set === "" || !object ? [] : /^\p{Lu}/u.test(set) ? [nameType(set)] : [{ kind: "type", type: object.type, name: set } as const]),
+      ...(child && child.type !== "" ? [nameType(getTypeName(child.type))] : []),
+      ...nameTypes(`${type ?? ""} ${kind === "signal" ? parameters.join(" ") : ""}`),
+      ...(source ? listFreeNames(source).flatMap(readName) : []),
+      // `Loader` takes a file as a text.
+      ...tokens.flatMap(({ text: part }): readonly Reference[] => (/^["'][\w./-]+\.qml["']$/.test(part) ? [{ kind: "file", file: part.slice(1, -1), name: "" }] : [])),
+    ]);
+  };
+};
+
 const readQml = (file: SourceFile): CodeFile => {
   const { path, text } = file;
   const { header, root, tokens, isRight, isUnclear } = parseQml(text);
@@ -358,23 +436,37 @@ const readQml = (file: SourceFile): CodeFile => {
 
   const type = basename(path, ".qml");
   const createName = nameOnce();
+  const listReferences = createQmlReader(text, root);
 
-  const read = (object: QmlObject, place: string): readonly Draft[] =>
+  const read = (object: QmlObject, place: string, around: readonly Around[], group = ""): readonly Draft[] =>
     object.members.flatMap((member) => {
-      const name = createName(`${place}${member.name}`);
-      const isDeclared = member.kind === "property" || member.kind === "signal" || member.kind === "method" || (member.child ? member.child.id !== null : false);
-      const own = { id: `${path}#${name}`, name: `${type}.${name}`, spans: [[member.start, member.end] as const], ...readWords(member.tokens), isDeclared };
+      const path = `${place}${member.name}`;
+      const name = createName(path);
+      const isComponent = member.kind === "object" && member.tokens[0]?.text === "component";
+      const isDeclared = member.kind === "property" || member.kind === "signal" || member.kind === "method" || isComponent || (member.child ? member.child.id !== null : false);
+      const own = { id: `${file.path}#${name}`, name: `${type}.${name}`, spans: [[member.start, member.end] as const], ...readWords(member.tokens), references: listReferences(member, around, group), isDeclared };
 
-      return member.child ? [own, ...read(member.child, `${name}.`)] : [own];
+      if (!member.child) return [own];
+
+      const inside = member.kind === "group" ? around : [{ type: getTypeName(member.child.type), place: path }, ...around];
+
+      return [own, ...read(member.child, `${name}.`, inside, member.kind === "group" ? group || member.name : "")];
     });
 
-  const layout = isUnclear ? [] : listLayout(text, tokens.map(({ start, end }, index) => ({ start, end, before: index === 0 ? "" : tokens[index - 1]?.isLast ? "\n" : " " })));
-  const { rest, symbols } = splitFile(file, read(root, ""), layout);
+  const listNotes = (from: number, to: number) => listInstructions(text, from, to, LEGAL_NOTICE).map((note): Piece => ({ ...note, before: "\n" }));
+  const pieces = tokens.flatMap(({ start, end }, index): readonly Piece[] => {
+    const last = tokens[index - 1];
+    const notes = listNotes(last?.end ?? 0, start);
+
+    return [...notes, { start, end, before: notes.length > 0 || last?.isLast ? "\n" : last ? " " : "" }];
+  });
+  const layout = isUnclear ? [] : listLayout(text, [...pieces, ...listNotes(tokens.at(-1)?.end ?? 0, text.length)]);
+  const { rest, symbols } = splitFile(file, read(root, "", [{ type: getTypeName(root.type), place: "" }]), layout);
 
   // The root object is the file itself, so what is left of it is a part and no rest.
   return {
-    ...{ path, uses: listUses(tokens), rest: "" },
-    symbols: [{ id: path, file: path, name: type, line: 1, lastLine: countLine(text, text.length), hash: rest, ...readWords(header), isCode: true, isDeclared: true }, ...symbols],
+    ...{ path, uses: listUses(tokens), rest: "", base: getTypeName(root.type) },
+    symbols: [{ id: path, file: path, name: type, line: 1, lastLine: countLine(text, text.length), hash: rest, ...readWords(header), references: [{ kind: "type", type: getTypeName(root.type), name: "" }], isCode: true, isDeclared: true }, ...symbols],
   };
 };
 
@@ -382,7 +474,7 @@ const readWhole = ({ path, text, exact = text }: SourceFile, isCode: boolean, pr
   if (text.trim() === "") return { path, symbols: [], rest: createHashOf(exact), uses: NO_WORDS };
 
   const symbol: CodeSymbol = {
-    ...{ id: path, file: path, name: basename(path), line: 1, lastLine: countLine(text, text.length), hash: createHashOf(exact), isCode, isDeclared: false },
+    ...{ id: path, file: path, name: basename(path), line: 1, lastLine: countLine(text, text.length), hash: createHashOf(exact), isCode, isDeclared: false, references: [] },
     words: new Set([...text.matchAll(WORD)].map(([word]) => word)),
     literals: new Set([...text.matchAll(/"([^"\n]*)"|'([^'\n]*)'/g)].map(([, a, b]) => a ?? b ?? "")),
   };
@@ -571,7 +663,7 @@ const readLines = (file: SourceFile, parse: (text: string) => unknown, findKeys:
   return createDataFile(file, [...spans].map(([name, own]) => ({ ...own, literals: new Set(listTexts(values.get(name))) })), layout);
 };
 
-type PythonDraft = { readonly name: string; readonly spans: readonly (readonly [number, number])[]; readonly origin: string; readonly words: readonly string[]; readonly literals: readonly string[] };
+type PythonDraft = { readonly name: string; readonly spans: readonly (readonly [number, number])[]; readonly origin: string; readonly words: readonly string[]; readonly literals: readonly string[]; readonly references: readonly Reference[] };
 type PythonFile = { readonly uses: readonly string[]; readonly drafts: readonly PythonDraft[]; readonly layout: readonly (readonly [number, number, string])[] };
 
 export const findPython = () => {
