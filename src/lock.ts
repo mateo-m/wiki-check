@@ -60,14 +60,14 @@ export const createEntries = (project: Project, code: readonly CodeFile[], ties:
   // The settings decide what the check leaves out, so they cannot leave out themselves.
   const isIgnored = (path: string) => path !== CONFIG_FILE && (project.config.ignore?.some((pattern) => matchPath(path, pattern)) ?? false);
   // A picture in the wiki says something too, and the text has only its name.
-  const listPictures = (links: readonly string[]) => links.flatMap((link) => findWikiFile(project, link) ?? []).map((path) => createHashOf(readFileSync(join(project.wikiFolder, path))));
+  const listPictures = (links: readonly string[], isReadme: boolean) => links.flatMap((link) => findWikiFile(project, link, isReadme) ?? []).map((path) => createHashOf(readFileSync(join(project.wikiFolder, path))));
 
   return {
     files: new Map(code.flatMap(({ path, rest }) => (rest === null || isIgnored(path) ? [] : [[path, rest] as const]))),
     sections: new Map(
-      sections.map(({ key, text, links }) => [
+      sections.map(({ key, text, links, path: [page] }) => [
         key,
-        { text: createHashOf([text.trimEnd(), ...listPictures(links)].join("\0")), code: new Map([...(ties.sections.get(key)?.keys() ?? [])].map((id) => [id, ties.symbols.get(id)?.hash ?? ""])) },
+        { text: createHashOf([text.trimEnd(), ...listPictures(links, page === "README")].join("\0")), code: new Map([...(ties.sections.get(key)?.keys() ?? [])].map((id) => [id, ties.symbols.get(id)?.hash ?? ""])) },
       ]),
     ),
   };

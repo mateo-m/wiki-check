@@ -1,5 +1,5 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { join, relative } from "node:path";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { isAbsolute, join, relative } from "node:path";
 
 import { type Config, readConfig } from "./config.js";
 import { type Page, readPage } from "./pages.js";
@@ -8,6 +8,8 @@ import { type SourceFile, createHashOf } from "./symbols.js";
 export type Project = {
   readonly root: string;
   readonly wikiFolder: string;
+  /** The start of the paths in the folder of the pages, such as `wiki/`. */
+  readonly wikiStart: string;
   readonly config: Config;
   /** Such as `mateo-m/torph-qml`. */
   readonly repository: string;
@@ -57,7 +59,7 @@ const listExact = (folder: string, paths: readonly string[]): ReadonlySet<string
 };
 
 /** Two different files never have the same text here. */
-const readText = (path: string) => {
+export const readText = (path: string) => {
   const bytes = readFileSync(path);
   const text = bytes.length > TEXT_LIMIT || bytes.includes(0) ? null : decode(bytes);
 
@@ -106,19 +108,28 @@ const readPages = (root: string, wikiFolder: string, wikiFiles: readonly string[
   return pages;
 };
 
+/** Git gives the real path of the repository, and the path of the folder can go through a link. */
+const findWikiStart = (root: string, wikiFolder: string) => {
+  const path = relative(realpathSync(root), existsSync(wikiFolder) ? realpathSync(wikiFolder) : wikiFolder).replaceAll("\\", "/");
+
+  if (path === "" || path === ".." || path.startsWith("../") || isAbsolute(path)) throw new Error(`The pages must be in a folder inside the repository, and ${wikiFolder} is not.`);
+
+  return `${path}/`;
+};
+
 export const readProject = (root: string, wikiFolder: string): Project => {
   const repository = findRepository(root);
 
   const paths = listFiles(root);
-  const start = `${relative(root, wikiFolder).replaceAll("\\", "/")}/`;
-  const isInWiki = (path: string) => path.startsWith(start);
-  const wikiFiles = paths.filter(isInWiki).map((path) => path.slice(start.length));
+  const wikiStart = findWikiStart(root, wikiFolder);
+  const isInWiki = (path: string) => path.startsWith(wikiStart);
+  const wikiFiles = paths.filter(isInWiki).map((path) => path.slice(wikiStart.length));
   const exact = listExact(root, paths);
 
   if (!wikiFiles.some((path) => PAGE.test(path))) throw new Error(`There are no pages in ${wikiFolder}. Create Home.md there, and make sure that Git does not ignore it.`);
 
   return {
-    ...{ root, wikiFolder, config: readConfig(readFileSync(join(root, CONFIG_FILE), "utf8")), repository },
+    ...{ root, wikiFolder, wikiStart, config: readConfig(readFileSync(join(root, CONFIG_FILE), "utf8")), repository },
     pages: readPages(root, wikiFolder, wikiFiles),
     wikiFiles: wikiFiles.filter((path) => !PAGE.test(path)),
     files: paths.filter((path) => !isInWiki(path)).map((path) => {

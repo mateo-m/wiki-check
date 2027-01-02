@@ -195,6 +195,20 @@ describe("the lock", () => {
     expect(listKeys()).toEqual(["Home"]);
   });
 
+  test.each(["wiki/clock.png", "./wiki/clock.png", "https://raw.githubusercontent.com/someone/clock/main/wiki/clock.png", "https://github.com/someone/clock/blob/main/wiki/clock.png?raw=true", "https://github.com/someone/clock/wiki/clock.png"])("asks someone to read the README again with another picture at %s", (link) => {
+    write("wiki/clock.png", "1");
+    change("README.md", "See ", `![Clock](${link}) See `);
+    acceptAll();
+    expect(listProblems(read())).toEqual([]);
+    write("wiki/clock.png", "2");
+    expect(listKeys()).toEqual(["README#clock"]);
+  });
+
+  test("reads a lock that still names a commit of the wiki", () => {
+    write("wiki.lock.json", JSON.stringify({ wiki: "5248984", ...JSON.parse(readText("wiki.lock.json")) }));
+    expect(listKeys()).toEqual([]);
+  });
+
   test("asks nobody to read a file next to the pages that no page shows", () => {
     write("wiki/clock.json", '{ "hands": 2 }');
     expect(listProblems(read())).toEqual([]);

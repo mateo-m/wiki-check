@@ -25,9 +25,11 @@ jobs:
         with:
           repository: ${{ github.repository }}.wiki
           path: .wiki
-      - run: rsync --archive --delete --exclude=.git wiki/ .wiki/
-      - working-directory: .wiki
-        run: |
+      - run: |
+          # An old run that someone starts again must not bring old pages back.
+          test "$(git ls-remote origin refs/heads/main | cut -f 1)" = "$GITHUB_SHA" || exit 0
+          rsync --archive --checksum --delete --exclude=.git wiki/ .wiki/
+          cd .wiki
           git add --all
           git diff --cached --quiet && exit
           git config user.name "github-actions[bot]"

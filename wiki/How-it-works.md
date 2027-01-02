@@ -26,7 +26,7 @@ A name that fits more than three places in the code says too little. wiki-check 
 
 `wiki.lock.json` has three kinds of hashes:
 
-- The text of each section, with the pictures next to the pages that it shows.
+- The text of each section, with the pictures in the folder of the pages that it shows.
 - Each part of the code that the section is about.
 - The rest of each file: its imports, the order of its parts, and what is between them.
 
@@ -38,6 +38,7 @@ The lock names the sections about the changed code. `check` also prints other se
 
 These changes do not count:
 
+- A file in the folder of the pages that is no page, unless a page shows it. Keep your code outside this folder.
 - Comments, and the spaces between two pieces of code. A comment that gives an order to a program does count: the first line with `#!`, `@jsx`, `@ts-ignore`, `@__PURE__`, `webpackChunkName`, `/// <reference>` and others like these in a script, and the encoding and the `# /// script` block of a Python file. A comment with a license or a copyright counts too, in each language. In TypeScript and JSON, a line break between two pieces does not count either, except where JavaScript ends a statement there, such as after `return`. In QML it counts, and in Python the indentation counts.
 - The version in `package.json` or `pyproject.toml`.
 - The files that describe no behavior: the lock files of Bun, npm and uv, `.gitignore`, `.gitattributes`, `.editorconfig`, and Markdown files.
@@ -72,8 +73,8 @@ The eval tests most of this on your own project. It can only make the kinds of m
 For this project, it prints lines such as:
 
 ```text
-Code: 569 of 569 changes noticed. A change sends you to 3 of 32 sections in the middle case, and to 9 at most. 1 change named only the file.
-Settings: 25 of 25 changes noticed.
+Code: 570 of 570 changes noticed. A change sends you to 3 of 32 sections in the middle case, and to 9 at most. 1 change named only the file.
+Settings: 24 of 24 changes noticed.
 Files that count only as a whole: 1 of 1 changes noticed.
 Pages: 257 of 257 mistakes in tables, signatures, names, links and commands noticed.
 22 other changes left no valid file.

@@ -1,9 +1,9 @@
-import { posix } from "node:path";
+import { join, posix } from "node:path";
 import type { Tokens } from "marked";
 
 import { type Api, type Entry, type Member, createFence, showCode } from "./api.js";
 import { type ApiBlock, GENERATED, type Page } from "./pages.js";
-import { type Project, matchPath } from "./project.js";
+import { type Project, matchPath, readText } from "./project.js";
 
 type Column = "name" | "type" | "default" | "free";
 type Update = { readonly raw: string; readonly problems: readonly string[] };
@@ -271,11 +271,16 @@ const readWikiLink = (repository: string, address: string) => {
   return { isFull: base !== undefined, path: path === "" ? "" : posix.normalize(decodeLink(path)).replace(/^\.\//, ""), anchor };
 };
 
-/** The file of the wiki that a link shows, such as a picture. */
-export const findWikiFile = ({ repository, wikiFiles }: Project, link: string) => {
+/** The file of the wiki that a link shows, such as a picture. The link can also go to the same file in the repository. */
+export const findWikiFile = (project: Project, link: string, isReadme: boolean) => {
+  const { repository, wikiFiles, wikiStart } = project;
+  const file = readRepositoryLink(project, link, isReadme);
+
+  if (file) return wikiFiles.find((path) => `${wikiStart}${path}` === file.path);
+
   const path = readWikiLink(repository, link)?.path;
 
-  return wikiFiles.find((file) => file === path);
+  return wikiFiles.find((other) => other === path);
 };
 
 /** The path in the repository and the anchor of a link to GitHub. */
@@ -312,7 +317,7 @@ export const readRepositoryLink = ({ repository }: Project, link: string, isRead
 /** An address of another website can only be tried, and that is no work for this check. */
 export const isOwnLink = ({ repository }: Project, link: string) => (readFileLink(repository, link) ?? readWikiLink(repository, link)) !== null;
 
-export const checkLinks = ({ repository, pages, wikiFiles, paths, files }: Project): readonly string[] => {
+export const checkLinks = ({ root, repository, pages, wikiFiles, paths }: Project): readonly string[] => {
   const folders = new Set([...paths].flatMap((path) => path.split("/").slice(0, -1).map((_, index, parts) => parts.slice(0, index + 1).join("/"))));
 
   const findAnchorProblem = (page: Page, anchor: string | undefined) => (anchor === undefined || anchor === "" || page.anchors.has(decodeLink(anchor)) ? null : "no such section");
@@ -324,9 +329,12 @@ export const checkLinks = ({ repository, pages, wikiFiles, paths, files }: Proje
     if (path !== "." && !paths.has(path) && !folders.has(path)) return "no such file in the repository";
 
     const lines = readLines(anchor);
-    const length = files.find((file) => file.path === path)?.text.trimEnd().split("\n").length ?? 0;
 
-    if (lines) return lines[0] < 1 || lines[1] > length ? `the file ends at line ${length}` : null;
+    if (lines) {
+      const length = paths.has(path) ? readText(join(root, path)).trimEnd().split("\n").length : 0;
+
+      return lines[0] < 1 || lines[1] > length ? `the file ends at line ${length}` : null;
+    }
     if (!anchor) return null;
     if (path === "README.md" && readme) return findAnchorProblem(readme, anchor);
 

@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { symlinkSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
 
 import { listProblems } from "../src/load.js";
 import { readPage } from "../src/pages.js";
-import { type FileName, acceptAll, change, listKeys, read, run, useProject, write } from "./clock.js";
+import { type FileName, acceptAll, change, listKeys, read, root, run, useProject, write } from "./clock.js";
 
 useProject();
 
@@ -105,6 +107,32 @@ describe("a wrong page", () => {
   test("a project whose pages Git ignores", () => {
     write(".gitignore", "wiki/\n");
     expect(read).toThrow("There are no pages in ");
+  });
+
+  test.each([["the repository itself", "."], ["a folder outside the repository", ".."], ["a folder next to the repository", "../pages"]])("pages in %s", (_, folder) => {
+    expect(run("check", "--wiki", folder)).toMatchObject({ exitCode: 1, output: expect.stringContaining("The pages must be in a folder inside the repository") });
+  });
+
+  test("the folder of the pages in another form", () => {
+    symlinkSync(root, `${root}-link`);
+
+    try {
+      for (const folder of ["./wiki/", join(root, "wiki"), join(`${root}-link`, "wiki")]) expect(run("map", "Types", "--wiki", folder)).toMatchObject({ exitCode: 0 });
+    } finally {
+      unlinkSync(`${root}-link`);
+    }
+  });
+
+  test("a folder whose name starts like the one of the pages", () => {
+    write("wiki2/More.md", "");
+    expect(listProblems(read())).toEqual(["wiki2/More.md belongs in the wiki, because nothing compares it with the code here"]);
+  });
+
+  test("a link to a line of a page", () => {
+    change("README.md", "See ", "[Line](https://github.com/someone/clock/blob/main/wiki/Types.md#L2) See ");
+    expect(listProblems(read())).toEqual([]);
+    change("README.md", "Types.md#L2", "Types.md#L900");
+    expect(listProblems(read()).join()).toContain("Types.md#L900 is wrong, the file ends at line 32");
   });
 
   test("a page that nothing can check", () => {
