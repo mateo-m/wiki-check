@@ -173,25 +173,24 @@ export enum Kind { Day = 1, Night = 2 }
 `,
   "qml/qmldir": "Hand 1.0 Hand.qml\n",
   "qml/Hand.qml": 'import QtQuick 2.15\nItem {\n    enum Side { Left, Right }\n    property string label: "a  b"\n    signal fired(int count)\n}\n',
-  ".wiki/Home.md": "```qml\n// Such as Item {\nItem { Timer { interval: 100; running: true; onTriggered: missingObject.fire() } }\n```\n\n```js\nfunction load() { return new MissingHttp(); }\n```\n",
-  ".wiki/Files.md": 'Save this as `math.ts`:\n\n```ts\nexport const twice = (n: number) => n * 2;\n```\n\nThen `run.ts`:\n\n```ts\nimport { twice } from "./math.js";\n\ntwice(3);\n```\n',
+  "wiki/Home.md": "```qml\n// Such as Item {\nItem { Timer { interval: 100; running: true; onTriggered: missingObject.fire() } }\n```\n\n```js\nfunction load() { return new MissingHttp(); }\n```\n",
+  "wiki/Files.md": 'Save this as `math.ts`:\n\n```ts\nexport const twice = (n: number) => n * 2;\n```\n\nThen `run.ts`:\n\n```ts\nimport { twice } from "./math.js";\n\ntwice(3);\n```\n',
 };
 
 describe("a project", () => {
   let root: string;
   let entries: readonly Entry[];
 
-  const read = () => load(root, join(root, ".wiki"));
+  const read = () => load(root, join(root, "wiki"));
   const find = (name: string) => entries.find((entry) => entry.name === name);
 
   beforeAll(() => {
     root = mkdtempSync(join(tmpdir(), "wiki-check-"));
-    for (const [path, text] of Object.entries({ ...FILES, ".gitignore": ".wiki/\n.wiki-examples-*/\n" })) {
+    for (const [path, text] of Object.entries({ ...FILES, ".gitignore": ".wiki-examples-*/\n" })) {
       mkdirSync(dirname(join(root, path)), { recursive: true });
       writeFileSync(join(root, path), text);
     }
     runGit(root, "init", "-q", "--template=");
-    runGit(join(root, ".wiki"), "init", "-q", "--template=");
     entries = read().api.entries;
   });
 

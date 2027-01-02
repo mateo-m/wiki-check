@@ -1,5 +1,5 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { isAbsolute, join, relative } from "node:path";
 
 import { type Config, readConfig } from "./config.js";
 import { type Page, readPage } from "./pages.js";
@@ -8,13 +8,15 @@ import { type SourceFile, createHashOf } from "./symbols.js";
 export type Project = {
   readonly root: string;
   readonly wikiFolder: string;
+  /** The start of the paths in the folder of the pages, such as `wiki/`. */
+  readonly wikiStart: string;
   readonly config: Config;
   /** Such as `mateo-m/torph-qml`. */
   readonly repository: string;
   readonly pages: readonly Page[];
-  /** The files of the wiki that are not pages. */
+  /** The files next to the pages, such as pictures. Their paths start in the folder of the pages. */
   readonly wikiFiles: readonly string[];
-  /** The files of the repository that Git knows. */
+  /** The files of the repository that Git knows, without the ones in the folder of the pages. */
   readonly files: readonly SourceFile[];
   readonly paths: ReadonlySet<string>;
 };
@@ -37,8 +39,6 @@ const readGit = (folder: string, ...args: string[]) => {
   return stdout.toString();
 };
 
-export const hasCommonStart = (folder: string, commit: string) => Bun.spawnSync(["git", "-C", folder, "merge-base", "HEAD", commit]).success;
-
 /** The commit that changed a file last, or nothing in a repository without one. */
 export const findLastCommit = (folder: string, path: string) => Bun.spawnSync(["git", "-C", folder, "log", "-1", "--format=%h", "--", path]).stdout.toString().trim();
 
@@ -59,7 +59,7 @@ const listExact = (folder: string, paths: readonly string[]): ReadonlySet<string
 };
 
 /** Two different files never have the same text here. */
-const readText = (path: string) => {
+export const readText = (path: string) => {
   const bytes = readFileSync(path);
   const text = bytes.length > TEXT_LIMIT || bytes.includes(0) ? null : decode(bytes);
 
@@ -89,15 +89,6 @@ const findRepository = (root: string) => {
   return name;
 };
 
-/** A clone of another wiki can have pages with the same names. */
-const checkOrigin = (wikiFolder: string, repository: string) => {
-  const { stdout } = Bun.spawnSync(["git", "-C", wikiFolder, "remote", "get-url", "origin"]);
-  const url = stdout.toString().trim();
-  const name = /github\.com[/:]/i.test(url) ? readRepositoryName(url) : undefined;
-
-  if (name && name.toLowerCase() !== `${repository}.wiki`.toLowerCase()) throw new Error(`${wikiFolder} is a clone of ${name}, and the wiki of this project is ${repository}.wiki`);
-};
-
 const PAGE = /\.md$/i;
 
 const readPages = (root: string, wikiFolder: string, wikiFiles: readonly string[]) => {
@@ -117,21 +108,31 @@ const readPages = (root: string, wikiFolder: string, wikiFiles: readonly string[
   return pages;
 };
 
+/** Git gives the real path of the repository, and the path of the folder can go through a link. */
+const findWikiStart = (root: string, wikiFolder: string) => {
+  const path = relative(realpathSync(root), existsSync(wikiFolder) ? realpathSync(wikiFolder) : wikiFolder).replaceAll("\\", "/");
+
+  if (path === "" || path === ".." || path.startsWith("../") || isAbsolute(path)) throw new Error(`The pages must be in a folder inside the repository, and ${wikiFolder} is not.`);
+
+  return `${path}/`;
+};
+
 export const readProject = (root: string, wikiFolder: string): Project => {
   const repository = findRepository(root);
 
-  if (!existsSync(join(wikiFolder, ".git"))) throw new Error(`There is no wiki in ${wikiFolder}. Clone git@github.com:${repository}.wiki.git there.`);
-  checkOrigin(wikiFolder, repository);
-
-  const wikiFiles = listFiles(wikiFolder);
   const paths = listFiles(root);
+  const wikiStart = findWikiStart(root, wikiFolder);
+  const isInWiki = (path: string) => path.startsWith(wikiStart);
+  const wikiFiles = paths.filter(isInWiki).map((path) => path.slice(wikiStart.length));
   const exact = listExact(root, paths);
 
+  if (!wikiFiles.some((path) => PAGE.test(path))) throw new Error(`There are no pages in ${wikiFolder}. Create Home.md there, and make sure that Git does not ignore it.`);
+
   return {
-    ...{ root, wikiFolder, config: readConfig(readFileSync(join(root, CONFIG_FILE), "utf8")), repository },
+    ...{ root, wikiFolder, wikiStart, config: readConfig(readFileSync(join(root, CONFIG_FILE), "utf8")), repository },
     pages: readPages(root, wikiFolder, wikiFiles),
     wikiFiles: wikiFiles.filter((path) => !PAGE.test(path)),
-    files: paths.map((path) => {
+    files: paths.filter((path) => !isInWiki(path)).map((path) => {
       const text = readText(join(root, path));
 
       // Git can give the same file other line ends on another computer.

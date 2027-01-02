@@ -1,23 +1,22 @@
 {
- "wiki": "5248984e8a1279d8626c49a9eb55e75d99bac050",
  "files": {
   ".github/workflows/ci.yml": "ee80cf35a883",
   ".github/workflows/release.yml": "4354b1f971d9",
-  ".github/workflows/wiki.yml": "3b5dc15c7c0b",
+  ".github/workflows/wiki.yml": "1771eb4e3ab9",
   "LICENSE": "",
   "package.json": "43b681b72d28",
   "src/api.ts": "187637b25fb0",
-  "src/cli.ts": "ed3854fb7bc5",
-  "src/compare.ts": "2daf38aa11f4",
+  "src/cli.ts": "0b84ad5bc08d",
+  "src/compare.ts": "2f5bb806a1a5",
   "src/config.ts": "2d3b8e8d3b88",
   "src/evaluate.ts": "4b06762c12ae",
   "src/examples.ts": "6cbe6f8fccc7",
   "src/layout.ts": "d049fb7b0db0",
   "src/load.ts": "60c2e84648ee",
-  "src/lock.ts": "25ac07c9347a",
+  "src/lock.ts": "c3031548f880",
   "src/names.ts": "aa352570e64e",
   "src/pages.ts": "82b56bc980af",
-  "src/project.ts": "6e5329d33af3",
+  "src/project.ts": "e2d8760cb9bb",
   "src/qml.ts": "88f067c20f75",
   "src/references.ts": "6a6d6f8f793e",
   "src/scopes.ts": "039e99de9cc7",
@@ -29,38 +28,36 @@
   "tools/symbols.py": "3bfafa576c1c",
   "tsconfig.build.json": "eab9b7685508",
   "tsconfig.json": "795501b0eb8e",
-  "wiki.json": "2fbe19c74b57"
+  "wiki.json": "73d2b60f4818"
  },
  "sections": {
   "Changes-and-CI": {
-   "text": "39a701882f4c",
+   "text": "883f1e3e4953",
    "code": {
-    ".github/workflows/wiki.yml#concurrency": "f442e3274226",
-    ".github/workflows/wiki.yml#jobs.check": "7bf3e5bf31b4",
-    ".github/workflows/wiki.yml#jobs.edits": "70997489a02b",
-    ".github/workflows/wiki.yml#jobs.publish": "20f113480ce1",
+    ".github/workflows/wiki.yml#concurrency": "1612ad918dbf",
+    ".github/workflows/wiki.yml#jobs.check": "e02595e844b5",
+    ".github/workflows/wiki.yml#jobs.publish": "531f79d56932",
     ".github/workflows/wiki.yml#name": "5aa468d09bd0",
-    ".github/workflows/wiki.yml#on.gollum": "cc78f6054cea",
     ".github/workflows/wiki.yml#on.push": "702a88155e7e",
     ".github/workflows/wiki.yml#permissions.contents": "c8c1a97c9de8",
     "src/cli.ts": "db07aecf83b5",
-    "src/cli.ts#USAGE": "f4feab7bb9b7",
-    "src/cli.ts#run": "d8c4dcb0bbe7"
+    "src/cli.ts#USAGE": "d8a54cc32c24",
+    "src/cli.ts#run": "e1b0ba9226df"
    }
   },
   "Commands#accept": {
-   "text": "bb24e880bdc4",
+   "text": "60b766b77d6e",
    "code": {
     "src/cli.ts": "db07aecf83b5",
-    "src/cli.ts#USAGE": "f4feab7bb9b7",
-    "src/cli.ts#accept": "c5599c8eef56",
-    "src/cli.ts#check": "2c1f4557dfe7",
+    "src/cli.ts#USAGE": "d8a54cc32c24",
+    "src/cli.ts#accept": "c68e1f07df6b",
+    "src/cli.ts#check": "4995e8ed6249",
     "src/cli.ts#count": "2d9a7378d34f",
     "src/cli.ts#countPending": "bff589ca9d38",
     "src/cli.ts#describeChange": "3b76a36dadf4",
     "src/cli.ts#fail": "b08f61cedf7a",
     "src/cli.ts#findNamed": "f2ba6e4d71b6",
-    "src/cli.ts#run": "d8c4dcb0bbe7",
+    "src/cli.ts#run": "e1b0ba9226df",
     "src/cli.ts#showFurther": "fc1a2d1ae4b1",
     "src/cli.ts#validate": "22fb63ab229a",
     "src/load.ts#Loaded": "ec68d2cd01aa",
@@ -70,35 +67,31 @@
     "src/lock.ts#Entry": "641f77522d07",
     "src/lock.ts#FileChange": "b0315f1e7834",
     "src/lock.ts#LOCK_FILE": "d2d4db8d6896",
-    "src/lock.ts#Lock": "f88262361aa5",
-    "src/lock.ts#LockFile": "6eb98451f681",
+    "src/lock.ts#LockFile": "9f77181e3a42",
     "src/lock.ts#SectionChange": "e97e0b069b7c",
     "src/lock.ts#State": "444ed84f81d6",
     "src/lock.ts#acceptChanges": "5a3aae173540",
-    "src/lock.ts#createEntries": "b5385b5e71ca",
+    "src/lock.ts#createEntries": "29c81d020ff5",
     "src/lock.ts#hasLock": "2ddaa1b53ca1",
     "src/lock.ts#listChanges": "e4f0a0542825",
     "src/lock.ts#listFileChanges": "05e57a1a84e0",
     "src/lock.ts#listSectionChanges": "8c7a39755aa5",
-    "src/lock.ts#readLock": "23b19fdf84de",
+    "src/lock.ts#readLock": "f3d7625770b5",
     "src/lock.ts#sortEntries": "6a1d3c9bb864",
-    "src/lock.ts#writeLock": "aa6ebbb39460",
+    "src/lock.ts#writeLock": "81a48420b6cc",
     "src/lock.ts#writeWhole": "f42b7345ff39",
-    "src/project.ts#TEMPORARY_FOLDER": "267588df14e4",
-    "src/project.ts#findLastCommit": "1a211e099642",
-    "src/project.ts#hasCommonStart": "8d7171b3bc8c",
-    "src/project.ts#runGit": "5fb8d66d3872"
+    "src/project.ts#findLastCommit": "1a211e099642"
    }
   },
   "Commands#check": {
-   "text": "0ffd2a0b6adc",
+   "text": "48f6b24ba3e1",
    "code": {
     "src/cli.ts": "db07aecf83b5",
     "src/cli.ts#MOST_FURTHER": "75234a984bca",
     "src/cli.ts#MOST_NAMES": "c2ded6ffd356",
-    "src/cli.ts#USAGE": "f4feab7bb9b7",
-    "src/cli.ts#accept": "c5599c8eef56",
-    "src/cli.ts#check": "2c1f4557dfe7",
+    "src/cli.ts#USAGE": "d8a54cc32c24",
+    "src/cli.ts#accept": "c68e1f07df6b",
+    "src/cli.ts#check": "4995e8ed6249",
     "src/cli.ts#count": "2d9a7378d34f",
     "src/cli.ts#countPending": "bff589ca9d38",
     "src/cli.ts#describeChange": "3b76a36dadf4",
@@ -107,18 +100,18 @@
     "src/cli.ts#fail": "b08f61cedf7a",
     "src/cli.ts#findNamed": "f2ba6e4d71b6",
     "src/cli.ts#map": "0de8270f1193",
-    "src/cli.ts#run": "d8c4dcb0bbe7",
+    "src/cli.ts#run": "e1b0ba9226df",
     "src/cli.ts#showFurther": "fc1a2d1ae4b1",
     "src/cli.ts#validate": "22fb63ab229a",
     "src/cli.ts#write": "f65c44afdc4d"
    }
   },
   "Commands#commands": {
-   "text": "92d1abb0597c",
+   "text": "14c14373bfd5",
    "code": {
     "src/cli.ts": "db07aecf83b5",
-    "src/cli.ts#USAGE": "f4feab7bb9b7",
-    "src/cli.ts#run": "d8c4dcb0bbe7"
+    "src/cli.ts#USAGE": "d8a54cc32c24",
+    "src/cli.ts#run": "e1b0ba9226df"
    }
   },
   "Commands#eval": {
@@ -158,7 +151,7 @@
     "src/evaluate.ts#evaluateCode": "265b2f149c1e",
     "src/evaluate.ts#evaluateExamples": "2bfb70d7429a",
     "src/evaluate.ts#evaluatePages": "4810051b938b",
-    "src/evaluate.ts#findUnused": "05f31f30dc28",
+    "src/evaluate.ts#findUnused": "730f4a5f7d15",
     "src/evaluate.ts#hideComments": "84a11ac930fb",
     "src/evaluate.ts#isJson": "cbdf29cb042a",
     "src/evaluate.ts#listCells": "4ddeb2360c1f",
@@ -182,9 +175,9 @@
    "text": "37c78038d948",
    "code": {
     "src/cli.ts": "db07aecf83b5",
-    "src/cli.ts#USAGE": "f4feab7bb9b7",
+    "src/cli.ts#USAGE": "d8a54cc32c24",
     "src/cli.ts#map": "0de8270f1193",
-    "src/cli.ts#run": "d8c4dcb0bbe7",
+    "src/cli.ts#run": "e1b0ba9226df",
     "src/ties.ts#CHAIN": "e945ac068566",
     "src/ties.ts#FREE": "b04fc1c5fab8",
     "src/ties.ts#Finding": "9fefadeb5158",
@@ -217,7 +210,7 @@
    }
   },
   "Commands#write": {
-   "text": "a7bf76fdb15f",
+   "text": "a970285b9816",
    "code": {
     "src/cli.ts#write": "f65c44afdc4d",
     "src/compare.ts#ARCHIVE": "a6f1aa615e20",
@@ -228,8 +221,8 @@
     "src/compare.ts#LINES": "0d5b3fd02365",
     "src/compare.ts#OTHER_DOCUMENTS": "ef915d1711a4",
     "src/compare.ts#Update": "01102a8e442f",
-    "src/compare.ts#checkFiles": "3114ffbb4f7c",
-    "src/compare.ts#checkLinks": "3931badf8239",
+    "src/compare.ts#checkFiles": "1ac9036ccc9a",
+    "src/compare.ts#checkLinks": "56c6a28b39ad",
     "src/compare.ts#checkVersions": "382638f917ad",
     "src/compare.ts#cleanPath": "657f8d237f04",
     "src/compare.ts#createCell": "9443fcf62bc6",
@@ -237,7 +230,7 @@
     "src/compare.ts#decodeLink": "21831e1e029f",
     "src/compare.ts#escape": "9df507e68e36",
     "src/compare.ts#escapeCell": "c3ac70e98fec",
-    "src/compare.ts#findWikiFile": "d24e86464cb7",
+    "src/compare.ts#findWikiFile": "bf565b595efa",
     "src/compare.ts#getWikiAddress": "d9016352e22c",
     "src/compare.ts#isOwnLink": "8b290b29252d",
     "src/compare.ts#listApiBlocks": "53f7dd22c442",
@@ -250,8 +243,8 @@
     "src/compare.ts#readRowName": "fb41a9bab50f",
     "src/compare.ts#readWikiLink": "19026c4da300",
     "src/compare.ts#updateCode": "d439ad2ec274",
-    "src/compare.ts#updatePages": "e70f9723e2e1",
-    "src/compare.ts#updateTable": "643f8d4335a5"
+    "src/compare.ts#updatePages": "b3a9d42c9636",
+    "src/compare.ts#updateTable": "17b6a54a594a"
    }
   },
   "Configuration": {
@@ -267,14 +260,13 @@
     "src/project.ts#CONFIG_FILE": "8cdea3ac6d04",
     "src/project.ts#LAYOUT_PAGES": "b7a474faf1a2",
     "src/project.ts#PAGE": "f4082742c2db",
-    "src/project.ts#Project": "5b12914e6fcd",
+    "src/project.ts#Project": "2973f64f6844",
     "src/project.ts#TEMPORARY_FOLDER": "267588df14e4",
     "src/project.ts#TEXT_LIMIT": "a9f9294f2819",
-    "src/project.ts#checkOrigin": "454ce4832843",
     "src/project.ts#decode": "c218786d95ac",
     "src/project.ts#findLastCommit": "1a211e099642",
     "src/project.ts#findRepository": "5b2b6c4d537a",
-    "src/project.ts#hasCommonStart": "8d7171b3bc8c",
+    "src/project.ts#findWikiStart": "fea6940a5045",
     "src/project.ts#isLayoutPage": "3e893bbd72e9",
     "src/project.ts#listExact": "cb4e58ea1784",
     "src/project.ts#listFiles": "07c48dd3f781",
@@ -283,9 +275,9 @@
     "src/project.ts#matchPath": "16fcf2a189e2",
     "src/project.ts#readGit": "3cbbb1cfd30a",
     "src/project.ts#readPages": "60a7873387be",
-    "src/project.ts#readProject": "c00d949da3bd",
+    "src/project.ts#readProject": "5e0cbe6c94ff",
     "src/project.ts#readRepositoryName": "5545874b7d18",
-    "src/project.ts#readText": "53c8c85e3250",
+    "src/project.ts#readText": "f6dc5581f1ee",
     "src/project.ts#runGit": "5fb8d66d3872"
    }
   },
@@ -357,7 +349,7 @@
    "code": {
     ".github/workflows/ci.yml#concurrency.cancel-in-progress": "5b6dfd7bd4d1",
     ".github/workflows/ci.yml#concurrency.group": "ffcef49673b8",
-    ".github/workflows/ci.yml#jobs.check": "8a7ed0888c65",
+    ".github/workflows/ci.yml#jobs.check": "1822495c9c67",
     ".github/workflows/ci.yml#name": "d207590299e0",
     ".github/workflows/ci.yml#on.pull_request": "4e068ab67a90",
     ".github/workflows/ci.yml#on.workflow_call": "501b7668c2b0",
@@ -404,16 +396,16 @@
    }
   },
   "Development#this-wiki": {
-   "text": "b50e46d3ed48",
+   "text": "0a082b4d977a",
    "code": {
     "package.json#scripts.wiki": "79be5fd25a10",
     "src/cli.ts": "db07aecf83b5",
-    "src/cli.ts#USAGE": "f4feab7bb9b7",
-    "src/cli.ts#run": "d8c4dcb0bbe7"
+    "src/cli.ts#USAGE": "d8a54cc32c24",
+    "src/cli.ts#run": "e1b0ba9226df"
    }
   },
   "Getting-started#install": {
-   "text": "4529a69ea7d0",
+   "text": "7596030daf05",
    "code": {
     "package.json#bin.wiki-check": "04e65c6253fa",
     "package.json#dependencies.marked": "30790c789f58",
@@ -570,14 +562,14 @@
    }
   },
   "Getting-started#the-first-run": {
-   "text": "9980f5963fdc",
+   "text": "410f9a1ae405",
    "code": {
     "src/cli.ts": "db07aecf83b5",
     "src/cli.ts#MOST_FURTHER": "75234a984bca",
     "src/cli.ts#MOST_NAMES": "c2ded6ffd356",
-    "src/cli.ts#USAGE": "f4feab7bb9b7",
-    "src/cli.ts#accept": "c5599c8eef56",
-    "src/cli.ts#check": "2c1f4557dfe7",
+    "src/cli.ts#USAGE": "d8a54cc32c24",
+    "src/cli.ts#accept": "c68e1f07df6b",
+    "src/cli.ts#check": "4995e8ed6249",
     "src/cli.ts#count": "2d9a7378d34f",
     "src/cli.ts#countPending": "bff589ca9d38",
     "src/cli.ts#describeChange": "3b76a36dadf4",
@@ -586,7 +578,7 @@
     "src/cli.ts#fail": "b08f61cedf7a",
     "src/cli.ts#findNamed": "f2ba6e4d71b6",
     "src/cli.ts#map": "0de8270f1193",
-    "src/cli.ts#run": "d8c4dcb0bbe7",
+    "src/cli.ts#run": "e1b0ba9226df",
     "src/cli.ts#showFurther": "fc1a2d1ae4b1",
     "src/cli.ts#validate": "22fb63ab229a",
     "src/cli.ts#write": "f65c44afdc4d",
@@ -630,7 +622,7 @@
    "code": {}
   },
   "How-it-works#the-eval": {
-   "text": "4a595df8f548",
+   "text": "797b1d1e0a01",
    "code": {
     "src/config.ts#Checks": "baab66d5b366",
     "src/config.ts#SOURCES": "2a20fc0534d6",
@@ -666,7 +658,7 @@
     "src/evaluate.ts#evaluateCode": "265b2f149c1e",
     "src/evaluate.ts#evaluateExamples": "2bfb70d7429a",
     "src/evaluate.ts#evaluatePages": "4810051b938b",
-    "src/evaluate.ts#findUnused": "05f31f30dc28",
+    "src/evaluate.ts#findUnused": "730f4a5f7d15",
     "src/evaluate.ts#hideComments": "84a11ac930fb",
     "src/evaluate.ts#isJson": "cbdf29cb042a",
     "src/evaluate.ts#listCells": "4ddeb2360c1f",
@@ -687,7 +679,7 @@
    }
   },
   "How-it-works#what-it-compares": {
-   "text": "5d47cb08b15e",
+   "text": "3e1f18ed1ae3",
    "code": {
     "src/api.ts#Answer": "04af5c1458b0",
     "src/api.ts#Api": "9d9e3126e2b9",
@@ -724,8 +716,8 @@
     "src/compare.ts#LINES": "0d5b3fd02365",
     "src/compare.ts#OTHER_DOCUMENTS": "ef915d1711a4",
     "src/compare.ts#Update": "01102a8e442f",
-    "src/compare.ts#checkFiles": "3114ffbb4f7c",
-    "src/compare.ts#checkLinks": "3931badf8239",
+    "src/compare.ts#checkFiles": "1ac9036ccc9a",
+    "src/compare.ts#checkLinks": "56c6a28b39ad",
     "src/compare.ts#checkVersions": "382638f917ad",
     "src/compare.ts#cleanPath": "657f8d237f04",
     "src/compare.ts#createCell": "9443fcf62bc6",
@@ -733,7 +725,7 @@
     "src/compare.ts#decodeLink": "21831e1e029f",
     "src/compare.ts#escape": "9df507e68e36",
     "src/compare.ts#escapeCell": "c3ac70e98fec",
-    "src/compare.ts#findWikiFile": "d24e86464cb7",
+    "src/compare.ts#findWikiFile": "bf565b595efa",
     "src/compare.ts#getWikiAddress": "d9016352e22c",
     "src/compare.ts#isOwnLink": "8b290b29252d",
     "src/compare.ts#listApiBlocks": "53f7dd22c442",
@@ -746,8 +738,8 @@
     "src/compare.ts#readRowName": "fb41a9bab50f",
     "src/compare.ts#readWikiLink": "19026c4da300",
     "src/compare.ts#updateCode": "d439ad2ec274",
-    "src/compare.ts#updatePages": "e70f9723e2e1",
-    "src/compare.ts#updateTable": "643f8d4335a5",
+    "src/compare.ts#updatePages": "b3a9d42c9636",
+    "src/compare.ts#updateTable": "17b6a54a594a",
     "src/examples.ts#ExampleReport": "73fcec4c47ff",
     "src/examples.ts#GENERATED": "8f21adc8c8af",
     "src/examples.ts#Located": "bb35f48f7e3e",
@@ -828,7 +820,7 @@
    }
   },
   "How-it-works#when-you-must-read-a-section-again": {
-   "text": "70d1e81f3f58",
+   "text": "396c37718ad8",
    "code": {
     "src/layout.ts#COMMENT_OR_SPACE": "e208f12fa083",
     "src/layout.ts#Edit": "9620bf3fe9d0",
@@ -842,19 +834,18 @@
     "src/lock.ts#Entry": "641f77522d07",
     "src/lock.ts#FileChange": "b0315f1e7834",
     "src/lock.ts#LOCK_FILE": "d2d4db8d6896",
-    "src/lock.ts#Lock": "f88262361aa5",
-    "src/lock.ts#LockFile": "6eb98451f681",
+    "src/lock.ts#LockFile": "9f77181e3a42",
     "src/lock.ts#SectionChange": "e97e0b069b7c",
     "src/lock.ts#State": "444ed84f81d6",
     "src/lock.ts#acceptChanges": "5a3aae173540",
-    "src/lock.ts#createEntries": "b5385b5e71ca",
+    "src/lock.ts#createEntries": "29c81d020ff5",
     "src/lock.ts#hasLock": "2ddaa1b53ca1",
     "src/lock.ts#listChanges": "e4f0a0542825",
     "src/lock.ts#listFileChanges": "05e57a1a84e0",
     "src/lock.ts#listSectionChanges": "8c7a39755aa5",
-    "src/lock.ts#readLock": "23b19fdf84de",
+    "src/lock.ts#readLock": "f3d7625770b5",
     "src/lock.ts#sortEntries": "6a1d3c9bb864",
-    "src/lock.ts#writeLock": "aa6ebbb39460",
+    "src/lock.ts#writeLock": "81a48420b6cc",
     "src/lock.ts#writeWhole": "f42b7345ff39",
     "src/names.ts#getTypeName": "49a7f94e69d7",
     "src/names.ts#hasMistake": "9a071e3836ef",
@@ -1147,7 +1138,7 @@
     "src/evaluate.ts#evaluateCode": "265b2f149c1e",
     "src/evaluate.ts#evaluateExamples": "2bfb70d7429a",
     "src/evaluate.ts#evaluatePages": "4810051b938b",
-    "src/evaluate.ts#findUnused": "05f31f30dc28",
+    "src/evaluate.ts#findUnused": "730f4a5f7d15",
     "src/evaluate.ts#hideComments": "84a11ac930fb",
     "src/evaluate.ts#isJson": "cbdf29cb042a",
     "src/evaluate.ts#listCells": "4ddeb2360c1f",
@@ -1212,7 +1203,7 @@
    }
   },
   "Pages": {
-   "text": "f274e6d69cb4",
+   "text": "5c3c8292dfd5",
    "code": {}
   },
   "Pages#examples": {
@@ -1334,8 +1325,8 @@
     "src/compare.ts#LINES": "0d5b3fd02365",
     "src/compare.ts#OTHER_DOCUMENTS": "ef915d1711a4",
     "src/compare.ts#Update": "01102a8e442f",
-    "src/compare.ts#checkFiles": "3114ffbb4f7c",
-    "src/compare.ts#checkLinks": "3931badf8239",
+    "src/compare.ts#checkFiles": "1ac9036ccc9a",
+    "src/compare.ts#checkLinks": "56c6a28b39ad",
     "src/compare.ts#checkVersions": "382638f917ad",
     "src/compare.ts#cleanPath": "657f8d237f04",
     "src/compare.ts#createCell": "9443fcf62bc6",
@@ -1343,7 +1334,7 @@
     "src/compare.ts#decodeLink": "21831e1e029f",
     "src/compare.ts#escape": "9df507e68e36",
     "src/compare.ts#escapeCell": "c3ac70e98fec",
-    "src/compare.ts#findWikiFile": "d24e86464cb7",
+    "src/compare.ts#findWikiFile": "bf565b595efa",
     "src/compare.ts#getWikiAddress": "d9016352e22c",
     "src/compare.ts#isOwnLink": "8b290b29252d",
     "src/compare.ts#listApiBlocks": "53f7dd22c442",
@@ -1356,8 +1347,8 @@
     "src/compare.ts#readRowName": "fb41a9bab50f",
     "src/compare.ts#readWikiLink": "19026c4da300",
     "src/compare.ts#updateCode": "d439ad2ec274",
-    "src/compare.ts#updatePages": "e70f9723e2e1",
-    "src/compare.ts#updateTable": "643f8d4335a5"
+    "src/compare.ts#updatePages": "b3a9d42c9636",
+    "src/compare.ts#updateTable": "17b6a54a594a"
    }
   },
   "README#documentation": {
@@ -1374,21 +1365,19 @@
    "text": "581d3cdfa034",
    "code": {
     "src/cli.ts": "db07aecf83b5",
-    "src/cli.ts#USAGE": "f4feab7bb9b7",
-    "src/cli.ts#check": "2c1f4557dfe7",
+    "src/cli.ts#USAGE": "d8a54cc32c24",
+    "src/cli.ts#check": "4995e8ed6249",
     "src/cli.ts#count": "2d9a7378d34f",
     "src/cli.ts#countPending": "bff589ca9d38",
     "src/cli.ts#describeChange": "3b76a36dadf4",
     "src/cli.ts#fail": "b08f61cedf7a",
-    "src/cli.ts#run": "d8c4dcb0bbe7",
+    "src/cli.ts#run": "e1b0ba9226df",
     "src/cli.ts#showFurther": "fc1a2d1ae4b1",
     "src/cli.ts#validate": "22fb63ab229a",
     "src/load.ts#Loaded": "ec68d2cd01aa",
     "src/load.ts#listPending": "da9626784f90",
     "src/lock.ts#LOCK_FILE": "d2d4db8d6896",
-    "src/lock.ts#readLock": "23b19fdf84de",
-    "src/project.ts#findLastCommit": "1a211e099642",
-    "src/project.ts#runGit": "5fb8d66d3872"
+    "src/project.ts#findLastCommit": "1a211e099642"
    }
   },
   "_Sidebar": {

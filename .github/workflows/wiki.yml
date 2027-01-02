@@ -3,36 +3,18 @@ name: Wiki
 on:
   push:
     branches: [main]
-  gollum:
 
 permissions:
   contents: read
 
-concurrency: wiki-${{ github.event_name }}
+concurrency: wiki
 
 jobs:
-  edits:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/checkout@v7
-        with:
-          repository: ${{ github.repository }}.wiki
-          path: .wiki
-          fetch-depth: 0
-      - run: |
-          if ! git -C .wiki merge-base --is-ancestor HEAD "$(jq -r .wiki wiki.lock.json)"; then
-            echo "::error::The wiki has edits that nobody has accepted. Pull them into .wiki, run wiki-check check and wiki-check accept, and commit wiki.lock.json."
-            exit 1
-          fi
-
   check:
-    if: github.event_name == 'push'
     uses: ./.github/workflows/ci.yml
 
   publish:
-    needs: [edits, check]
+    needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -43,6 +25,14 @@ jobs:
         with:
           repository: ${{ github.repository }}.wiki
           path: .wiki
-          fetch-depth: 0
-      # Git refuses this push when someone edited the wiki since the first job.
-      - run: git -C .wiki push origin "$(jq -r .wiki wiki.lock.json):refs/heads/$(git -C .wiki branch --show-current)"
+      - run: |
+          # An old run that someone starts again must not bring old pages back.
+          test "$(git ls-remote origin refs/heads/main | cut -f 1)" = "$GITHUB_SHA" || exit 0
+          rsync --archive --checksum --delete --exclude=.git wiki/ .wiki/
+          cd .wiki
+          git add --all --force
+          git diff --cached --quiet && exit
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --message "docs: publish ${GITHUB_SHA::7}"
+          git push

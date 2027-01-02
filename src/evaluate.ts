@@ -281,8 +281,8 @@ const listWrongCells = (page: Page): readonly Mistake[] =>
   );
 
 /** A word that nothing in the project or the wiki has, so no wrong name or link leads to a real place by chance. */
-const findUnused = ({ files, pages, wikiFiles, paths }: Project) => {
-  const all = [...files.map(({ text }) => text), ...pages.flatMap(({ parts }) => parts), ...wikiFiles, ...paths].join("\n").toLowerCase();
+const findUnused = ({ files, pages, paths }: Project) => {
+  const all = [...files.map(({ text }) => text), ...pages.flatMap(({ parts }) => parts), ...paths].join("\n").toLowerCase();
 
   for (let count = 1; ; count++) if (!all.includes(`gone${count}`)) return `Gone${count}`;
 };

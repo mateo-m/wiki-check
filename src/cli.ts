@@ -7,7 +7,7 @@ import { type Result, evaluateCode, evaluateExamples, evaluatePages } from "./ev
 import { checkExamples } from "./examples.js";
 import { type Loaded, listPending, listProblems, load } from "./load.js";
 import { type Change, LOCK_FILE, acceptChanges, createEntries, hasLock, readLock, writeLock, writeWhole } from "./lock.js";
-import { TEMPORARY_FOLDER, findLastCommit, hasCommonStart, runGit } from "./project.js";
+import { findLastCommit } from "./project.js";
 import type { CodeSymbol } from "./symbols.js";
 import type { Ties } from "./ties.js";
 
@@ -30,7 +30,7 @@ map     Shows which code each section is about and why, or which sections are
 eval    Changes the code, the settings and the pages in memory, one place at
         a time, and fails when nothing notices a change.
 
---wiki  The clone of the wiki. The default is .wiki.`;
+--wiki  The folder of the pages in the repository. The default is wiki.`;
 
 /** More parts of one file than this are shown as a number. */
 const MOST_NAMES = 8;
@@ -116,7 +116,6 @@ const check = async (loaded: Loaded) => {
 
   const { checked, unchecked } = await validate(loaded);
 
-  if (pending.length === 0 && readLock(project.root).wiki !== runGit(project.wikiFolder, "rev-parse", "HEAD")) fail([`${LOCK_FILE} belongs to another commit of the wiki. Run \`wiki-check accept\`.`]);
   if (process.exitCode) return;
   console.info(`${count(ties.sections.size, "section")} read since their code last changed. ${count(checked, "example")} checked${unchecked.length > 0 ? `, ${unchecked.length} not: ${unchecked.join(", ")}` : ""}.`);
 };
@@ -156,20 +155,14 @@ const accept = async (loaded: Loaded, names: readonly string[]) => {
   if ((await validate(loaded)).isWrong) return;
 
   const lock = readLock(project.root);
-
-  // A stopped run can leave a file with this start, and it is no part of the wiki.
-  if (runGit(project.wikiFolder, "status", "--porcelain", "--untracked-files=all").split("\n").some((line) => line !== "" && !line.startsWith(`?? ${TEMPORARY_FOLDER}`))) throw new Error(`Commit the wiki first, because ${LOCK_FILE} names its commit`);
-  // A clone of another wiki can have the same pages.
-  if (/^[\da-f]{40}$/.test(lock.wiki) && !hasCommonStart(project.wikiFolder, lock.wiki)) throw new Error(`${LOCK_FILE} belongs to the commit ${lock.wiki}, and the history of the wiki in ${project.wikiFolder} does not have it. Fetch it, or clone the right wiki.`);
-
   const pending = listPending(loaded);
 
   if (names.length === 0 && hasLock(project.root) && pending.length > 0) throw new Error(`Name what you read: ${pending.map(({ key }) => key).join(", ")}`);
 
   const accepted = names.length === 0 ? pending : findNamed(pending, names);
 
-  writeLock(project.root, { wiki: runGit(project.wikiFolder, "rev-parse", "HEAD"), ...acceptChanges(lock, createEntries(project, code, ties), accepted, pending) });
-  console.info(`Accepted ${countPending(accepted) || "the commit of the wiki"}. ${pending.length - accepted.length} left.`);
+  writeLock(project.root, acceptChanges(lock, createEntries(project, code, ties), accepted, pending));
+  console.info(accepted.length > 0 ? `Accepted ${countPending(accepted)}. ${pending.length - accepted.length} left.` : "Nothing waits.");
 };
 
 const map = ({ ties }: Loaded, name: string | undefined) => {
@@ -222,7 +215,7 @@ const evaluate = async (loaded: Loaded) => {
 };
 
 const run = async () => {
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: { wiki: { type: "string", default: ".wiki" }, help: { type: "boolean", default: false } } });
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: { wiki: { type: "string", default: "wiki" }, help: { type: "boolean", default: false } } });
   const [command, ...names] = positionals;
   const most = command === "accept" ? Infinity : command === "map" ? 1 : 0;
 

@@ -22,7 +22,7 @@ test("the eval finds every mistake that it makes", () => {
 });
 
 test("the eval finds a wrong name in a heading, which also renames the section", () => {
-  change(".wiki/Library.md", "## createClock\n", "## `createClock(clock)`\n");
+  change("wiki/Library.md", "## createClock\n", "## `createClock(clock)`\n");
 
   const { made, unnoticed } = evaluatePages(read());
 
@@ -37,11 +37,11 @@ test.each<[string, string, string]>([
   ["a link that is its own text", "Free for everyone.", "<https://github.com/someone/clock/wiki/Types>"],
   ["a link with its address in another place", "Free for everyone.", "[See the types][types]\n\n[types]: Types"],
 ])("the eval finds %s", (_name, find, replace) => {
-  write(".wiki/Gone1.md", "<!-- code: none -->\n\nNothing.\n");
+  write("wiki/Gone1.md", "<!-- code: none -->\n\nNothing.\n");
 
   const { made } = evaluatePages(read());
 
-  change(".wiki/Home.md", find, replace);
+  change("wiki/Home.md", find, replace);
 
   const after = evaluatePages(read());
 
@@ -50,7 +50,7 @@ test.each<[string, string, string]>([
 });
 
 test("the eval says which example it cannot give a mistake", async () => {
-  change(".wiki/Types.md", "## Time", "```qml\nComponent { Item { width: 4 } }\n```\n\n## Time");
+  change("wiki/Types.md", "## Time", "```qml\nComponent { Item { width: 4 } }\n```\n\n## Time");
 
   expect(await evaluateExamples(read())).toMatchObject({ unnoticed: [], untried: ["an example of Types#hand"] });
 });
@@ -118,7 +118,7 @@ test.each(["check", "write", "accept", "map", "eval"])("the help names %s, and i
 
   expect(output).toContain(`wiki-check ${command} `);
   expect([...new Set(output.match(/--\w+/g))]).toEqual(["--wiki"]);
-  expect(run(command, "--wiki", ".wiki")).toMatchObject({ exitCode: 0 });
+  expect(run(command, "--wiki", "wiki")).toMatchObject({ exitCode: 0 });
 }, 60_000);
 
 test("the eval fails when a project has no code to change", () => {

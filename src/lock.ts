@@ -18,25 +18,18 @@ export type Entries = {
   readonly sections: ReadonlyMap<string, Entry>;
 };
 
-export type Lock = Entries & {
-  /** The commit of the wiki that belongs to this code. */
-  readonly wiki: string;
-};
-
-type LockFile = { readonly wiki: string; readonly files: Readonly<Record<string, string>>; readonly sections: Readonly<Record<string, { readonly text: string; readonly code: Readonly<Record<string, string>> }>> };
+type LockFile = { readonly files: Readonly<Record<string, string>>; readonly sections: Readonly<Record<string, { readonly text: string; readonly code: Readonly<Record<string, string>> }>> };
 
 export const hasLock = (root: string) => existsSync(join(root, LOCK_FILE));
 
-export const readLock = (root: string): Lock => {
+export const readLock = (root: string): Entries => {
   const file = join(root, LOCK_FILE);
 
-  if (!hasLock(root)) return { wiki: "", files: new Map(), sections: new Map() };
+  if (!hasLock(root)) return { files: new Map(), sections: new Map() };
   try {
-    const { wiki, files, sections } = JSON.parse(readFileSync(file, "utf8")) as LockFile;
+    const { files, sections } = JSON.parse(readFileSync(file, "utf8")) as LockFile;
 
-    if (typeof wiki !== "string") throw new Error("It names no commit of the wiki.");
-
-    return { wiki, files: new Map(Object.entries(files)), sections: new Map(Object.entries(sections).map(([key, { text, code }]) => [key, { text, code: new Map(Object.entries(code)) }])) };
+    return { files: new Map(Object.entries(files)), sections: new Map(Object.entries(sections).map(([key, { text, code }]) => [key, { text, code: new Map(Object.entries(code)) }])) };
   } catch (error) {
     throw new Error(`${LOCK_FILE} is damaged. Take it from Git again with \`git checkout ${LOCK_FILE}\`. (${error instanceof Error ? error.message : error})`);
   }
@@ -56,8 +49,8 @@ export const writeWhole = (file: string, text: string) => {
 
 const sortEntries = <T>(items: ReadonlyMap<string, T>) => Object.fromEntries([...items].sort(([a], [b]) => (a < b ? -1 : 1)));
 
-export const writeLock = (root: string, { wiki, files, sections }: Lock) => {
-  const written: LockFile = { wiki, files: sortEntries(files), sections: sortEntries(new Map([...sections].map(([key, { text, code }]) => [key, { text, code: sortEntries(code) }]))) };
+export const writeLock = (root: string, { files, sections }: Entries) => {
+  const written: LockFile = { files: sortEntries(files), sections: sortEntries(new Map([...sections].map(([key, { text, code }]) => [key, { text, code: sortEntries(code) }]))) };
 
   writeWhole(join(root, LOCK_FILE), `${JSON.stringify(written, null, 1)}\n`);
 };
@@ -67,14 +60,14 @@ export const createEntries = (project: Project, code: readonly CodeFile[], ties:
   // The settings decide what the check leaves out, so they cannot leave out themselves.
   const isIgnored = (path: string) => path !== CONFIG_FILE && (project.config.ignore?.some((pattern) => matchPath(path, pattern)) ?? false);
   // A picture in the wiki says something too, and the text has only its name.
-  const listPictures = (links: readonly string[]) => links.flatMap((link) => findWikiFile(project, link) ?? []).map((path) => createHashOf(readFileSync(join(project.wikiFolder, path))));
+  const listPictures = (links: readonly string[], isReadme: boolean) => links.flatMap((link) => findWikiFile(project, link, isReadme) ?? []).map((path) => createHashOf(readFileSync(join(project.wikiFolder, path))));
 
   return {
     files: new Map(code.flatMap(({ path, rest }) => (rest === null || isIgnored(path) ? [] : [[path, rest] as const]))),
     sections: new Map(
-      sections.map(({ key, text, links }) => [
+      sections.map(({ key, text, links, path: [page] }) => [
         key,
-        { text: createHashOf([text.trimEnd(), ...listPictures(links)].join("\0")), code: new Map([...(ties.sections.get(key)?.keys() ?? [])].map((id) => [id, ties.symbols.get(id)?.hash ?? ""])) },
+        { text: createHashOf([text.trimEnd(), ...listPictures(links, page === "README")].join("\0")), code: new Map([...(ties.sections.get(key)?.keys() ?? [])].map((id) => [id, ties.symbols.get(id)?.hash ?? ""])) },
       ]),
     ),
   };

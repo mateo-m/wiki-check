@@ -20,9 +20,6 @@
     "readConfig"
   ],
   "external": {
-    "Git": [
-      "next"
-    ],
     "the clock of the examples": [
       "Hand.*",
       "Loader.*",

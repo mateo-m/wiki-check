@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { listPending, listProblems } from "../src/load.js";
 import { LOCK_FILE } from "../src/lock.js";
 import { runGit } from "../src/project.js";
-import { FILES, acceptAll, change, commitWiki, listKeys, read, readText, root, run, useProject, write } from "./clock.js";
+import { FILES, acceptAll, change, listKeys, read, readText, root, run, useProject, write } from "./clock.js";
 
 useProject();
 
@@ -15,9 +15,9 @@ describe("write", () => {
     change("src/index.ts", "clock.name.slice(0, LIMIT)", "clock.name.length + LIMIT");
     change("src/cli.ts", "[--zone <zone>]", "");
     expect(run("write").exitCode).toBe(0);
-    expect(readText(".wiki/Types.md")).toContain("| `length` | `int` | `81` | The length. |");
-    expect(readText(".wiki/Library.md")).toContain("createClock(clock: Clock): number");
-    expect(readText(".wiki/Library.md")).toContain('createClock({ name: "Paris", size: "big" });');
+    expect(readText("wiki/Types.md")).toContain("| `length` | `int` | `81` | The length. |");
+    expect(readText("wiki/Library.md")).toContain("createClock(clock: Clock): number");
+    expect(readText("wiki/Library.md")).toContain('createClock({ name: "Paris", size: "big" });');
     // Only a person can say what the new property does.
     expect(listProblems(read())).toEqual(["Types#hand: the table of Hand does not say what depth is"]);
   });
@@ -25,7 +25,7 @@ describe("write", () => {
   test("keeps the words about a part that is gone, because they can belong to another name", () => {
     change("qml/Hand.qml", "property int length", "property int reach");
     run("write");
-    expect(readText(".wiki/Types.md")).toContain("| `length` | `int` | `80` | The length. |");
+    expect(readText("wiki/Types.md")).toContain("| `length` | `int` | `80` | The length. |");
     expect(listProblems(read())).toEqual(["Types#hand: the table of Hand has `length`, and the code does not", "Types#hand: the table of Hand does not say what reach is"]);
   });
 
@@ -34,35 +34,35 @@ describe("write", () => {
     run("write");
     expect(listProblems(read())).toEqual([]);
 
-    const text = readText(".wiki/Types.md");
+    const text = readText("wiki/Types.md");
 
     run("write");
-    expect(readText(".wiki/Types.md")).toBe(text);
+    expect(readText("wiki/Types.md")).toBe(text);
   });
 
   test("keeps a column title with a sign of the table", () => {
-    change(".wiki/Types.md", "| Name | Meaning |", "| Name | Meaning \\| Use |");
+    change("wiki/Types.md", "| Name | Meaning |", "| Name | Meaning \\| Use |");
     change("qml/time.js", "read(now)", "read(time)");
     run("write");
 
-    const text = readText(".wiki/Types.md");
+    const text = readText("wiki/Types.md");
 
     expect(text).toContain("| Name | Meaning \\| Use |");
     run("write");
-    expect(readText(".wiki/Types.md")).toBe(text);
+    expect(readText("wiki/Types.md")).toBe(text);
   });
 
   test("keeps an example that follows the marker", () => {
-    change(".wiki/Library.md", "```ts generated\ncreateClock(clock: Clock): string\n```\n\n", "");
-    change(".wiki/Library.md", 'import { createClock } from "clock";\n\n', "");
+    change("wiki/Library.md", "```ts generated\ncreateClock(clock: Clock): string\n```\n\n", "");
+    change("wiki/Library.md", 'import { createClock } from "clock";\n\n', "");
     run("write");
-    expect(readText(".wiki/Library.md")).toContain('```ts\ncreateClock({ name: "Paris", size: "big" });\n```');
+    expect(readText("wiki/Library.md")).toContain('```ts\ncreateClock({ name: "Paris", size: "big" });\n```');
   });
 
   test("puts a missing signature before an example", () => {
-    change(".wiki/Library.md", "```ts generated\ncreateClock(clock: Clock): string\n```\n\n", "");
+    change("wiki/Library.md", "```ts generated\ncreateClock(clock: Clock): string\n```\n\n", "");
     run("write");
-    expect(readText(".wiki/Library.md")).toBe(FILES[".wiki/Library.md"]);
+    expect(readText("wiki/Library.md")).toBe(FILES["wiki/Library.md"]);
   });
 });
 
@@ -78,18 +78,14 @@ describe("the lock", () => {
     expect(run("check")).toMatchObject({ exitCode: 0 });
   }, 60_000);
 
-  test("accepts no mistake and no change without a commit", () => {
-    change(".wiki/Types.md", "The length.", "How long it is.");
-    expect(run("accept", "Types").output).toContain("Commit the wiki first");
-    change(".wiki/Types.md", "`80`", "`8`");
-    commitWiki();
+  test("accepts no mistake", () => {
+    change("wiki/Types.md", "`80`", "`8`");
     expect(run("accept", "Types").output).toContain("the code has `80`");
     expect(listKeys()).toEqual(["Types#hand"]);
   }, 60_000);
 
   test("accepts nothing while an example is wrong, and the eval stops too", () => {
-    change(".wiki/Types.md", '{ "hand": 1 }', "{ BAD }");
-    commitWiki();
+    change("wiki/Types.md", '{ "hand": 1 }', "{ BAD }");
     expect(run("accept", "Types")).toMatchObject({ exitCode: 1 });
     expect(listKeys()).toEqual(["Types#time"]);
     expect(run("eval")).toMatchObject({ exitCode: 1 });
@@ -98,12 +94,12 @@ describe("the lock", () => {
   test("accepts everything at once only in a project that has no lock file", () => {
     rmSync(join(root, LOCK_FILE));
     expect(run("accept")).toMatchObject({ exitCode: 0 });
-    write(LOCK_FILE, JSON.stringify({ wiki: runGit(join(root, ".wiki"), "rev-parse", "HEAD"), files: {}, sections: {} }));
+    write(LOCK_FILE, JSON.stringify({ files: {}, sections: {} }));
     expect(run("accept")).toMatchObject({ exitCode: 1, output: expect.stringContaining("Name what you read: ") });
   }, 60_000);
 
   test("asks someone to read the sidebar and the settings of the check", () => {
-    change(".wiki/_Sidebar.md", "[Home](Home)", "[Home](Home) for everyone");
+    change("wiki/_Sidebar.md", "[Home](Home)", "[Home](Home) for everyone");
     change("wiki.json", '"tests"', '"tests","tests/more"');
     write("tests/more/a.ts", "");
     expect(listKeys().toSorted()).toEqual(["_Sidebar", "wiki.json"]);
@@ -116,7 +112,7 @@ describe("the lock", () => {
   });
 
   test("has no trouble with a page that has the name of a method", () => {
-    write(".wiki/constructor.md", "<!-- code: src/limit.ts -->\n\nThe limit is 24.\n");
+    write("wiki/constructor.md", "<!-- code: src/limit.ts -->\n\nThe limit is 24.\n");
     expect(listPending(read())).toContainEqual(expect.objectContaining({ key: "constructor", state: "new" }));
   });
 
@@ -125,14 +121,7 @@ describe("the lock", () => {
     expect(run("check").output).toContain("wiki.lock.json is damaged");
   });
 
-  test("does not belong to a wiki without its commit", () => {
-    const lock = JSON.parse(readText(LOCK_FILE));
-
-    write(LOCK_FILE, JSON.stringify({ ...lock, wiki: "0".repeat(40) }));
-    expect(run("accept").output).toContain("does not have it");
-  }, 60_000);
-
-  test.each([{ wiki: "0", sections: {} }, { wiki: "0", files: {} }, { files: {}, sections: {} }].map((lock) => JSON.stringify(lock)))("does not start again from a file with the form %s", (lock) => {
+  test.each([{ sections: {} }, { files: {} }].map((lock) => JSON.stringify(lock)))("does not start again from a file with the form %s", (lock) => {
     write(LOCK_FILE, lock);
     for (const command of ["check", "accept"]) expect(run(command)).toMatchObject({ exitCode: 1, output: expect.stringContaining("wiki.lock.json is damaged") });
   });
@@ -150,7 +139,7 @@ describe("the lock", () => {
     ["bytes that look like the sign for a wrong one", Buffer.from("\uFFFD"), Buffer.from([0xff])],
   ])("asks someone to read a file again with %s", (_name, before, after) => {
     write("notes.txt", before);
-    change(".wiki/Home.md", "package.json, ", "package.json, notes.txt, ");
+    change("wiki/Home.md", "package.json, ", "package.json, notes.txt, ");
     acceptAll();
     expect(listKeys()).toEqual([]);
     write("notes.txt", after);
@@ -161,7 +150,7 @@ describe("the lock", () => {
     write(".gitattributes", "answer.dat -text\n");
     write("answer.dat", "HTTP/1.0 200 OK\n\n");
     write("notes.txt", "one\n");
-    change(".wiki/Home.md", "package.json, ", "package.json, .gitattributes, answer.dat, notes.txt, ");
+    change("wiki/Home.md", "package.json, ", "package.json, .gitattributes, answer.dat, notes.txt, ");
     acceptAll();
     write("notes.txt", "one\r\n");
     expect(listKeys()).toEqual([]);
@@ -182,13 +171,6 @@ describe("the lock", () => {
     expect(listProblems(read()).join("\n")).toContain("No section is about LOST in .wiki-check-clock.ts");
   });
 
-  test("accepts a wiki with a file that a stopped run left", () => {
-    write(".wiki/.wiki-check-1", "");
-    expect(run("accept", "Home").output).toContain("Nothing waits");
-    write(".wiki/more.txt", "");
-    expect(run("accept", "Home").output).toContain("Commit the wiki first");
-  });
-
   test.each<[string, string, string, string]>([
     ["another order of the parts", "src/limit.ts", "export const OTHER = 1;\nexport const LIMIT = 24;\n", "src/limit.ts has other imports, another order of its parts"],
     ["a new file without parts", "src/none/__init__.py", "", "src/none/__init__.py is a new file, and no section is about it"],
@@ -196,8 +178,7 @@ describe("the lock", () => {
     ["settings of another program with the name of the settings of the check", "app/wiki.json", "{}", "app/wiki.json is a new file"],
   ])("asks someone to read a file with %s, and takes its name", (_name, path, text, line) => {
     change("src/limit.ts", "export const LIMIT = 24;\n", "export const LIMIT = 24;\nexport const OTHER = 1;\n");
-    change(".wiki/Home.md", "package.json, ", "package.json, src/limit.ts, ");
-    commitWiki();
+    change("wiki/Home.md", "package.json, ", "package.json, src/limit.ts, ");
     acceptAll();
     write(path, text);
     expect(run("check").output).toContain(line);
@@ -207,22 +188,42 @@ describe("the lock", () => {
   }, 60_000);
 
   test("asks someone to read a section with another picture", () => {
-    write(".wiki/clock.png", "1");
-    change(".wiki/Home.md", "## Licence", "![Clock](clock.png)\n\n## Licence");
+    write("wiki/clock.png", "1");
+    change("wiki/Home.md", "## Licence", "![Clock](clock.png)\n\n## Licence");
     acceptAll();
-    write(".wiki/clock.png", "2");
+    write("wiki/clock.png", "2");
     expect(listKeys()).toEqual(["Home"]);
   });
 
-  test("does not say that a part is gone when only the section changed", () => {
-    change(".wiki/Home.md", "qml/qmldir", "qml/qmldir, src/limit.ts");
+  test.each(["wiki/clock.png", "./wiki/clock.png", "https://raw.githubusercontent.com/someone/clock/main/wiki/clock.png", "https://github.com/someone/clock/blob/main/wiki/clock.png?raw=true", "https://github.com/someone/clock/wiki/clock.png"])("asks someone to read the README again with another picture at %s", (link) => {
+    write("wiki/clock.png", "1");
+    change("README.md", "See ", `![Clock](${link}) See `);
     acceptAll();
-    change(".wiki/Home.md", "qml/qmldir, src/limit.ts", "qml/qmldir");
+    expect(listProblems(read())).toEqual([]);
+    write("wiki/clock.png", "2");
+    expect(listKeys()).toEqual(["README#clock"]);
+  });
+
+  test("reads a lock that still names a commit of the wiki", () => {
+    write("wiki.lock.json", JSON.stringify({ wiki: "5248984", ...JSON.parse(readText("wiki.lock.json")) }));
+    expect(listKeys()).toEqual([]);
+  });
+
+  test("asks nobody to read a file next to the pages that no page shows", () => {
+    write("wiki/clock.json", '{ "hands": 2 }');
+    expect(listProblems(read())).toEqual([]);
+    expect(listKeys()).toEqual([]);
+  });
+
+  test("does not say that a part is gone when only the section changed", () => {
+    change("wiki/Home.md", "qml/qmldir", "qml/qmldir, src/limit.ts");
+    acceptAll();
+    change("wiki/Home.md", "qml/qmldir, src/limit.ts", "qml/qmldir");
     expect(run("check").output).toContain("it is no longer about LIMIT (src/limit.ts:1)");
   });
 
   test("knows when a section is gone or new", () => {
-    change(".wiki/Types.md", "## Time", "## Reading the time");
+    change("wiki/Types.md", "## Time", "## Reading the time");
     expect(listPending(read()).map(({ key, state }) => `${key} ${state}`).toSorted()).toEqual(["Types#reading-the-time new", "Types#time gone"]);
   });
 });
