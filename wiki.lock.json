@@ -1,5 +1,5 @@
 {
- "wiki": "99cc00e37c95f625b139ee21f33192c17cf81a83",
+ "wiki": "9f5c8c8e5cd6af363c558e5449b7ed89c02e0b74",
  "files": {
   ".github/workflows/ci.yml": "ee80cf35a883",
   ".github/workflows/release.yml": "4354b1f971d9",
@@ -417,7 +417,7 @@
    }
   },
   "Getting-started#install": {
-   "text": "4529a69ea7d0",
+   "text": "3cc006928fff",
    "code": {
     "package.json#bin.wiki-check": "04e65c6253fa",
     "package.json#dependencies.marked": "30790c789f58",
