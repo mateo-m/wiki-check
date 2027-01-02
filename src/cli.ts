@@ -3,11 +3,12 @@ import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 import { updatePages } from "./compare.js";
-import { type Result, evaluateCode, evaluateExamples, evaluatePages } from "./evaluate.js";
+import { type Result, evaluateExamples } from "./evaluate.js";
 import { checkExamples } from "./examples.js";
 import { type Loaded, listPending, listProblems, load } from "./load.js";
 import { type Change, LOCK_FILE, acceptChanges, createEntries, hasLock, readLock, writeLock, writeWhole } from "./lock.js";
 import { TEMPORARY_FOLDER, findLastCommit, hasCommonStart, runGit } from "./project.js";
+import { evaluateInThreads } from "./shares.js";
 import type { CodeSymbol } from "./symbols.js";
 import type { Ties } from "./ties.js";
 
@@ -194,10 +195,9 @@ const map = ({ ties }: Loaded, name: string | undefined) => {
   }
 };
 
-const evaluate = async (loaded: Loaded) => {
-  const { code, settings, whole, counts, broken, ignored, isEmpty } = evaluateCode(loaded);
-  const pages = evaluatePages(loaded);
-  const examples = await evaluateExamples(loaded);
+const evaluate = async (loaded: Loaded, wikiFolder: string) => {
+  const [{ code: changes, pages }, examples] = await Promise.all([evaluateInThreads(loaded.project.root, wikiFolder), evaluateExamples(loaded)]);
+  const { code, settings, whole, counts, broken, ignored, isEmpty } = changes;
   const sorted = [...counts].sort((a, b) => a - b);
   const alone = counts.filter((number) => number === 0).length;
   const all = [code, settings, whole, pages, examples];
@@ -235,12 +235,13 @@ const run = async () => {
   }
 
   const root = process.cwd();
-  const loaded = load(root, resolve(root, values.wiki));
+  const wikiFolder = resolve(root, values.wiki);
+  const loaded = load(root, wikiFolder);
 
   if (command === "write") return write(loaded);
   if (command === "map") return map(loaded, names[0]);
   if (command === "accept") return await accept(loaded, names);
-  if (command === "eval") return (await validate(loaded)).isWrong ? undefined : await evaluate(loaded);
+  if (command === "eval") return (await validate(loaded)).isWrong ? undefined : await evaluate(loaded, wikiFolder);
 
   return await check(loaded);
 };

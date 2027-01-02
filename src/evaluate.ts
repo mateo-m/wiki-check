@@ -149,6 +149,13 @@ export const damageCode = ({ path, text }: SourceFile): readonly Damage[] => {
   return [...words, ...removed];
 };
 
+/** One of `count` parts that together make every change once. */
+export type Share = { readonly index: number; readonly count: number };
+
+const ALL: Share = { index: 0, count: 1 };
+
+const take = <T>(items: readonly T[], { index, count }: Share) => items.filter((_, place) => place % count === index);
+
 /** Keeps the eval short in a large project, and always takes the same places. */
 const sample = <T>(items: readonly T[], most: number) => (items.length <= most ? items : Array.from({ length: most }, (_, index) => items[Math.floor((index * items.length) / most)] as T));
 
@@ -169,7 +176,7 @@ const isJson = (text: string) => {
 };
 
 /** Changes the real code, and asks the same question as `check` after each change: what must someone read again? */
-export const evaluateCode = ({ project, code, api, ties }: Loaded): CodeResult => {
+export const evaluateCode = ({ project, code, api, ties }: Loaded, share = ALL): CodeResult => {
   const accepted = createEntries(project, code, ties);
   const isIgnored = (path: string) => path !== CONFIG_FILE && project.config.ignore?.some((pattern) => matchPath(path, pattern)) === true;
   const own = code.filter(({ path, rest }) => rest !== null && !isIgnored(path));
@@ -208,7 +215,7 @@ export const evaluateCode = ({ project, code, api, ties }: Loaded): CodeResult =
 
   const damages = own.filter(({ isOpaque }) => !isOpaque).map(({ path }) => damageCode(findText(path)));
   const total = damages.reduce((sum, { length }) => sum + length, 0);
-  const chosen = damages.flatMap((places) => sample(places, Math.max(LEAST_IN_FILE, Math.round((MOST_CHANGES * places.length) / total))));
+  const chosen = take(damages.flatMap((places) => sample(places, Math.max(LEAST_IN_FILE, Math.round((MOST_CHANGES * places.length) / total)))), share);
   const results = { code: { made: 0, unnoticed: [] as string[] }, settings: { made: 0, unnoticed: [] as string[] } };
   const counts: number[] = [];
   let broken = 0;
@@ -245,7 +252,7 @@ export const evaluateCode = ({ project, code, api, ties }: Loaded): CodeResult =
     else if (!isRight) result.unnoticed.push(`${path}:${line} ${from} → ${to} (it counts as a change of ${[...ids].join(", ")})`);
   }
 
-  const opaque = own.filter(({ isOpaque }) => isOpaque).map(({ path }) => findText(path));
+  const opaque = take(own.filter(({ isOpaque }) => isOpaque).map(({ path }) => findText(path)), share);
   const added = readCode(opaque.map(({ path, text }) => ({ path, text: `${text}x` })));
 
   return { ...results, whole: { made: opaque.length, unnoticed: added.filter((after) => decide(after).changes.length === 0).map(({ path }) => path) }, counts, broken, ignored, isEmpty: elsewhere + opaque.length === 0 };
@@ -345,7 +352,7 @@ const listWrongCalls = ({ examples }: Section, commands: readonly string[]): rea
   );
 
 /** Makes mistakes in the parts of the pages that the code decides, and expects that `check` has a problem with each one that nobody can accept. */
-export const evaluatePages = (loaded: Loaded): Result => {
+export const evaluatePages = (loaded: Loaded, share = ALL): Result => {
   const { project, code, api } = loaded;
   const external = Object.values(project.config.external ?? {}).flat();
   const unused = findUnused(project);
@@ -362,7 +369,7 @@ export const evaluatePages = (loaded: Loaded): Result => {
       }),
     ),
   ]);
-  const chosen = sample(mistakes, MOST_MISTAKES);
+  const chosen = take(sample(mistakes, MOST_MISTAKES), share);
   const unnoticed = chosen.filter(({ page, key, at, from, to }) => {
     const text = page.parts.join("");
     const wrong = readPage(page.name, `${text.slice(0, at)}${to}${text.slice(at + from.length)}`, page.file);

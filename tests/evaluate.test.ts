@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { damageCode, evaluateCode, evaluateExamples, evaluatePages } from "../src/evaluate.js";
 import { LOCK_FILE } from "../src/lock.js";
 import { canStillOpen } from "../src/names.js";
+import { evaluateInThreads } from "../src/shares.js";
 import { change, read, root, run, useProject, write } from "./clock.js";
 
 useProject();
@@ -19,6 +20,19 @@ test("the eval finds every mistake that it makes", () => {
   expect(code.made).toBeGreaterThan(20);
   expect(settings.made).toBeGreaterThan(3);
   expect(pages.made).toBeGreaterThan(30);
+});
+
+test("all threads together make the same changes as one", async () => {
+  const { code, pages } = await evaluateInThreads(root, join(root, ".wiki"));
+  const alone = evaluateCode(read());
+  const inOrder = (counts: readonly number[]) => counts.toSorted((a, b) => a - b);
+
+  expect({ ...code, counts: inOrder(code.counts) }).toMatchObject({ ...alone, counts: inOrder(alone.counts) });
+  expect(pages).toEqual(evaluatePages(read()));
+});
+
+test("the eval fails when a thread fails", async () => {
+  await expect(evaluateInThreads(root, join(root, "gone"))).rejects.toThrow();
 });
 
 test("the eval finds a wrong name in a heading, which also renames the section", () => {
