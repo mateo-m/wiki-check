@@ -52,6 +52,24 @@ test("the eval fails and stops all threads when one thread fails", async () => {
   terminate.mockRestore();
 });
 
+test("the eval stops the first threads when another one cannot start", async () => {
+  const terminate = spyOn(Worker.prototype, "terminate");
+  const loaded = read();
+  let copies = 0;
+  const project = {
+    ...loaded.project,
+    get paths() {
+      if (copies++ > 0) throw new Error("no more threads");
+
+      return loaded.project.paths;
+    },
+  };
+
+  await expect(evaluateInThreads({ ...loaded, project })).rejects.toThrow("no more threads");
+  expect(terminate).toHaveBeenCalledTimes(1);
+  terminate.mockRestore();
+});
+
 test("the eval finds a wrong name in a heading, which also renames the section", () => {
   change(".wiki/Library.md", "## createClock\n", "## `createClock(clock)`\n");
 

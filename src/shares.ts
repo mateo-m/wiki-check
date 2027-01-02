@@ -23,9 +23,11 @@ const sum = (numbers: readonly number[]) => numbers.reduce((total, number) => to
 
 const runThreads = async (snapshot: Task["snapshot"]) => {
   const count = Math.min(availableParallelism(), MOST_THREADS);
-  const workers = Array.from({ length: count }, (_, index) => new Worker(new URL(import.meta.url), { workerData: { snapshot, share: { index, count } } satisfies Task }));
+  const workers: Worker[] = [];
 
   try {
+    for (let index = 0; index < count; index++) workers.push(new Worker(new URL(import.meta.url), { workerData: { snapshot, share: { index, count } } satisfies Task }));
+
     return await Promise.all(workers.map(async (worker) => ((await once(worker, "message")) as [Evaluated])[0]));
   } finally {
     // After a failure of one thread, the others would work on for minutes.
