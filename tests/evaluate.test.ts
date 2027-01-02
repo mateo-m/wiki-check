@@ -41,6 +41,8 @@ test("the threads use what the command read, also when a file changes after that
   expect((await evaluateInThreads(loaded)).pages).toEqual(before);
 });
 
+const THREADS = Math.min(availableParallelism(), 8);
+
 test("the eval fails and stops all threads when one thread fails", async () => {
   const terminate = spyOn(Worker.prototype, "terminate");
   const loaded = read();
@@ -48,25 +50,25 @@ test("the eval fails and stops all threads when one thread fails", async () => {
 
   // Only the thread that changes this file misses it.
   await expect(evaluateInThreads({ ...loaded, project: { ...loaded.project, files: loaded.project.files.filter(({ path }) => path !== opaque) } })).rejects.toThrow();
-  expect(terminate).toHaveBeenCalledTimes(Math.min(availableParallelism(), 8));
+  expect(terminate).toHaveBeenCalledTimes(THREADS);
   terminate.mockRestore();
 });
 
-test("the eval stops the first threads when another one cannot start", async () => {
+test("the eval stops the other threads when the last one cannot start", async () => {
   const terminate = spyOn(Worker.prototype, "terminate");
   const loaded = read();
   let copies = 0;
   const project = {
     ...loaded.project,
     get paths() {
-      if (copies++ > 0) throw new Error("no more threads");
+      if (++copies === THREADS) throw new Error("no more threads");
 
       return loaded.project.paths;
     },
   };
 
   await expect(evaluateInThreads({ ...loaded, project })).rejects.toThrow("no more threads");
-  expect(terminate).toHaveBeenCalledTimes(1);
+  expect(terminate).toHaveBeenCalledTimes(THREADS - 1);
   terminate.mockRestore();
 });
 
