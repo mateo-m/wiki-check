@@ -32,11 +32,11 @@
  },
  "sections": {
   "Changes-and-CI": {
-   "text": "0c3af188e661",
+   "text": "883f1e3e4953",
    "code": {
     ".github/workflows/wiki.yml#concurrency": "1612ad918dbf",
     ".github/workflows/wiki.yml#jobs.check": "e02595e844b5",
-    ".github/workflows/wiki.yml#jobs.publish": "0ac285c459a5",
+    ".github/workflows/wiki.yml#jobs.publish": "531f79d56932",
     ".github/workflows/wiki.yml#name": "5aa468d09bd0",
     ".github/workflows/wiki.yml#on.push": "702a88155e7e",
     ".github/workflows/wiki.yml#permissions.contents": "c8c1a97c9de8",
@@ -222,7 +222,7 @@
     "src/compare.ts#OTHER_DOCUMENTS": "ef915d1711a4",
     "src/compare.ts#Update": "01102a8e442f",
     "src/compare.ts#checkFiles": "1ac9036ccc9a",
-    "src/compare.ts#checkLinks": "e30bc4f5e54f",
+    "src/compare.ts#checkLinks": "0bccd2cc81a4",
     "src/compare.ts#checkVersions": "382638f917ad",
     "src/compare.ts#cleanPath": "657f8d237f04",
     "src/compare.ts#createCell": "9443fcf62bc6",
@@ -622,7 +622,7 @@
    "code": {}
   },
   "How-it-works#the-eval": {
-   "text": "a7622d01f205",
+   "text": "8e8b763052ba",
    "code": {
     "src/config.ts#Checks": "baab66d5b366",
     "src/config.ts#SOURCES": "2a20fc0534d6",
@@ -717,7 +717,7 @@
     "src/compare.ts#OTHER_DOCUMENTS": "ef915d1711a4",
     "src/compare.ts#Update": "01102a8e442f",
     "src/compare.ts#checkFiles": "1ac9036ccc9a",
-    "src/compare.ts#checkLinks": "e30bc4f5e54f",
+    "src/compare.ts#checkLinks": "0bccd2cc81a4",
     "src/compare.ts#checkVersions": "382638f917ad",
     "src/compare.ts#cleanPath": "657f8d237f04",
     "src/compare.ts#createCell": "9443fcf62bc6",
@@ -1326,7 +1326,7 @@
     "src/compare.ts#OTHER_DOCUMENTS": "ef915d1711a4",
     "src/compare.ts#Update": "01102a8e442f",
     "src/compare.ts#checkFiles": "1ac9036ccc9a",
-    "src/compare.ts#checkLinks": "e30bc4f5e54f",
+    "src/compare.ts#checkLinks": "0bccd2cc81a4",
     "src/compare.ts#checkVersions": "382638f917ad",
     "src/compare.ts#cleanPath": "657f8d237f04",
     "src/compare.ts#createCell": "9443fcf62bc6",

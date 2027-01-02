@@ -135,6 +135,13 @@ describe("a wrong page", () => {
     expect(listProblems(read()).join()).toContain("Types.md#L900 is wrong, the file ends at line 32");
   });
 
+  test.each(["wiki/Types.md", "https://github.com/someone/clock/blob/main/wiki/Types.md"])("a link to a section of the page %s", (link) => {
+    change("README.md", "https://github.com/someone/clock/wiki/Types", link);
+    expect(listProblems(read())).toEqual([]);
+    change("README.md", "#hand", "#absent");
+    expect(listProblems(read()).join()).toContain("Types.md#absent is wrong, no such section");
+  });
+
   test("a page that nothing can check", () => {
     write("wiki/More.markdown", "");
     expect(listProblems(read()).join("\n")).toContain("The wiki has More.markdown");

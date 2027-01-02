@@ -317,26 +317,27 @@ export const readRepositoryLink = ({ repository }: Project, link: string, isRead
 /** An address of another website can only be tried, and that is no work for this check. */
 export const isOwnLink = ({ repository }: Project, link: string) => (readFileLink(repository, link) ?? readWikiLink(repository, link)) !== null;
 
-export const checkLinks = ({ root, repository, pages, wikiFiles, paths }: Project): readonly string[] => {
+export const checkLinks = ({ root, wikiFolder, wikiStart, repository, pages, wikiFiles, paths }: Project): readonly string[] => {
   const folders = new Set([...paths].flatMap((path) => path.split("/").slice(0, -1).map((_, index, parts) => parts.slice(0, index + 1).join("/"))));
 
   const findAnchorProblem = (page: Page, anchor: string | undefined) => (anchor === undefined || anchor === "" || page.anchors.has(decodeLink(anchor)) ? null : "no such section");
 
   const findFileProblem = (link: string, anchor: string | undefined) => {
     const path = cleanPath(link);
-    const readme = pages.find(({ name }) => name === "README");
+    const file = path.startsWith(wikiStart) ? join(wikiFolder, path.slice(wikiStart.length)) : join(root, path);
+    const target = pages.find((page) => page.file === file);
 
     if (path !== "." && !paths.has(path) && !folders.has(path)) return "no such file in the repository";
 
     const lines = readLines(anchor);
 
     if (lines) {
-      const length = paths.has(path) ? readText(join(root, path)).trimEnd().split("\n").length : 0;
+      const length = paths.has(path) ? readText(file).trimEnd().split("\n").length : 0;
 
       return lines[0] < 1 || lines[1] > length ? `the file ends at line ${length}` : null;
     }
     if (!anchor) return null;
-    if (path === "README.md" && readme) return findAnchorProblem(readme, anchor);
+    if (target) return findAnchorProblem(target, anchor);
 
     return /\.(?:md|markdown)$/i.test(path) ? null : "a file has only lines, such as #L12";
   };
