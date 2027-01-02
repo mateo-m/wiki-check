@@ -195,8 +195,8 @@ const map = ({ ties }: Loaded, name: string | undefined) => {
   }
 };
 
-const evaluate = async (loaded: Loaded, wikiFolder: string) => {
-  const [{ code: changes, pages }, examples] = await Promise.all([evaluateInThreads(loaded.project.root, wikiFolder), evaluateExamples(loaded)]);
+const evaluate = async (loaded: Loaded) => {
+  const [{ code: changes, pages }, examples] = await Promise.all([evaluateInThreads(loaded), evaluateExamples(loaded)]);
   const { code, settings, whole, counts, broken, ignored, isEmpty } = changes;
   const sorted = [...counts].sort((a, b) => a - b);
   const alone = counts.filter((number) => number === 0).length;
@@ -241,7 +241,7 @@ const run = async () => {
   if (command === "write") return write(loaded);
   if (command === "map") return map(loaded, names[0]);
   if (command === "accept") return await accept(loaded, names);
-  if (command === "eval") return (await validate(loaded)).isWrong ? undefined : await evaluate(loaded, wikiFolder);
+  if (command === "eval") return (await validate(loaded)).isWrong ? undefined : await evaluate(loaded);
 
   return await check(loaded);
 };

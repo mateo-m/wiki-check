@@ -12,7 +12,7 @@ import { type CodeFile, type SourceFile, readCode } from "./symbols.js";
 import { isShell, tieSections } from "./ties.js";
 import { tokenize } from "./tokens.js";
 
-type Damage = { readonly path: string; readonly line: number; readonly from: string; readonly to: string; readonly text: string; /** An import counts where the code uses it. */ readonly isImport: boolean };
+type Damage = { readonly path: string; readonly line: number; readonly from: string; readonly to: string; /** All of them together take gigabytes in a large project, so each one comes only when someone asks. */ readonly getText: () => string; /** An import counts where the code uses it. */ readonly isImport: boolean };
 
 /** How many mistakes the eval made, the ones that nothing noticed, and the places where it has no right way to make one. */
 export type Result = { readonly made: number; readonly unnoticed: readonly string[]; readonly untried?: readonly string[] };
@@ -129,7 +129,7 @@ export const damageCode = ({ path, text }: SourceFile): readonly Damage[] => {
     // Qt has no other module to take in its place, so an import comes twice below.
     const to = isVersion || (isQml && isImport(line)) ? null : isQml ? damageQml(from, clean.slice(0, index), clean.slice(index + from.length), names) : damage(from, names);
 
-    return to === null ? [] : [{ path, line, from, to, isImport: isImport(line), text: `${text.slice(0, index)}${to}${text.slice(index + from.length)}` }];
+    return to === null ? [] : [{ path, line, from, to, isImport: isImport(line), getText: () => `${text.slice(0, index)}${to}${text.slice(index + from.length)}` }];
   });
   const cleanLines = clean.split("\n");
   const removed = lines.flatMap((from, index) => {
@@ -140,10 +140,10 @@ export const damageCode = ({ path, text }: SourceFile): readonly Damage[] => {
     if (isQml && place.isImport) {
       const again = `${from.replace(/\s*;?\s*$|\s+as\s.*$/, "")} as WikiCheckAgain`;
 
-      return /^\s*import\b/.test(from) ? [{ ...place, from: from.trim(), to: `also ${again.trim()}`, text: lines.toSpliced(index, 0, again).join("\n") }] : [];
+      return /^\s*import\b/.test(from) ? [{ ...place, from: from.trim(), to: `also ${again.trim()}`, getText: () => lines.toSpliced(index, 0, again).join("\n") }] : [];
     }
 
-    return [{ ...place, from: from.trim(), to: "no line", text: lines.toSpliced(index, 1).join("\n") }];
+    return [{ ...place, from: from.trim(), to: "no line", getText: () => lines.toSpliced(index, 1).join("\n") }];
   });
 
   return [...words, ...removed];
@@ -222,14 +222,14 @@ export const evaluateCode = ({ project, code, api, ties }: Loaded, share = ALL):
   let ignored = 0;
   let elsewhere = 0;
 
-  for (const [index, after] of readCode(chosen.map(({ path, text }) => ({ path, text }))).entries()) {
-    const { path, line, from, to, isImport, text } = chosen[index] as Damage;
+  for (const [index, after] of readCode(chosen.map(({ path, getText }) => ({ path, text: getText() }))).entries()) {
+    const { path, line, from, to, isImport, getText } = chosen[index] as Damage;
     const before = code.find((file) => file.path === path) as CodeFile;
     const { symbols } = before;
     const isCode = symbols.some((symbol) => symbol.isCode);
     const result = isCode ? results.code : results.settings;
 
-    if (!isValid(after, text)) {
+    if (!isValid(after, getText())) {
       broken++;
       continue;
     }
