@@ -1,6 +1,6 @@
 {
   "name": "wiki-check",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Finds the sections of a GitHub Wiki that a change of the code makes wrong",
   "license": "MIT",
   "repository": {

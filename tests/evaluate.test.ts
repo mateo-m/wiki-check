@@ -1,15 +1,18 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { existsSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { join } from "node:path";
+import { Worker } from "node:worker_threads";
 
 import { damageCode, evaluateCode, evaluateExamples, evaluatePages } from "../src/evaluate.js";
 import { LOCK_FILE } from "../src/lock.js";
 import { canStillOpen } from "../src/names.js";
+import { evaluateInThreads } from "../src/shares.js";
 import { change, read, root, run, useProject, write } from "./clock.js";
 
 useProject();
 
-const listTexts = (text: string) => damageCode({ path: "A.qml", text }).map((damage) => damage.text).filter((after) => canStillOpen(text, after));
+const listTexts = (text: string) => damageCode({ path: "A.qml", text }).map((damage) => damage.getText()).filter((after) => canStillOpen(text, after));
 
 test("the eval finds every mistake that it makes", () => {
   const { code, settings, whole } = evaluateCode(read());
@@ -19,6 +22,54 @@ test("the eval finds every mistake that it makes", () => {
   expect(code.made).toBeGreaterThan(20);
   expect(settings.made).toBeGreaterThan(3);
   expect(pages.made).toBeGreaterThan(30);
+});
+
+test("all threads together make the same changes as one", async () => {
+  const { code, pages } = await evaluateInThreads(read());
+  const alone = evaluateCode(read());
+  const inOrder = (counts: readonly number[]) => counts.toSorted((a, b) => a - b);
+
+  expect({ ...code, counts: inOrder(code.counts) }).toMatchObject({ ...alone, counts: inOrder(alone.counts) });
+  expect(pages).toEqual(evaluatePages(read()));
+});
+
+test("the threads use what the command read, also when a file changes after that", async () => {
+  const loaded = read();
+  const before = evaluatePages(loaded);
+
+  write(".wiki/Home.md", "Nothing.\n");
+  expect((await evaluateInThreads(loaded)).pages).toEqual(before);
+});
+
+const THREADS = Math.min(availableParallelism(), 8);
+
+test("the eval fails and stops all threads when one thread fails", async () => {
+  const terminate = spyOn(Worker.prototype, "terminate");
+  const loaded = read();
+  const opaque = loaded.code.find(({ isOpaque }) => isOpaque)?.path;
+
+  // Only the thread that changes this file misses it.
+  await expect(evaluateInThreads({ ...loaded, project: { ...loaded.project, files: loaded.project.files.filter(({ path }) => path !== opaque) } })).rejects.toThrow();
+  expect(terminate).toHaveBeenCalledTimes(THREADS);
+  terminate.mockRestore();
+});
+
+test("the eval stops the other threads when the last one cannot start", async () => {
+  const terminate = spyOn(Worker.prototype, "terminate");
+  const loaded = read();
+  let copies = 0;
+  const project = {
+    ...loaded.project,
+    get paths() {
+      if (++copies === THREADS) throw new Error("no more threads");
+
+      return loaded.project.paths;
+    },
+  };
+
+  await expect(evaluateInThreads({ ...loaded, project })).rejects.toThrow("no more threads");
+  expect(terminate).toHaveBeenCalledTimes(THREADS - 1);
+  terminate.mockRestore();
 });
 
 test("the eval finds a wrong name in a heading, which also renames the section", () => {

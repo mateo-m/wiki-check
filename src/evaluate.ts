@@ -12,7 +12,7 @@ import { type CodeFile, type SourceFile, readCode } from "./symbols.js";
 import { isShell, tieSections } from "./ties.js";
 import { tokenize } from "./tokens.js";
 
-type Damage = { readonly path: string; readonly line: number; readonly from: string; readonly to: string; readonly text: string; /** An import counts where the code uses it. */ readonly isImport: boolean };
+type Damage = { readonly path: string; readonly line: number; readonly from: string; readonly to: string; /** All of them together take gigabytes in a large project, so each one comes only when someone asks. */ readonly getText: () => string; /** An import counts where the code uses it. */ readonly isImport: boolean };
 
 /** How many mistakes the eval made, the ones that nothing noticed, and the places where it has no right way to make one. */
 export type Result = { readonly made: number; readonly unnoticed: readonly string[]; readonly untried?: readonly string[] };
@@ -129,7 +129,7 @@ export const damageCode = ({ path, text }: SourceFile): readonly Damage[] => {
     // Qt has no other module to take in its place, so an import comes twice below.
     const to = isVersion || (isQml && isImport(line)) ? null : isQml ? damageQml(from, clean.slice(0, index), clean.slice(index + from.length), names) : damage(from, names);
 
-    return to === null ? [] : [{ path, line, from, to, isImport: isImport(line), text: `${text.slice(0, index)}${to}${text.slice(index + from.length)}` }];
+    return to === null ? [] : [{ path, line, from, to, isImport: isImport(line), getText: () => `${text.slice(0, index)}${to}${text.slice(index + from.length)}` }];
   });
   const cleanLines = clean.split("\n");
   const removed = lines.flatMap((from, index) => {
@@ -140,14 +140,21 @@ export const damageCode = ({ path, text }: SourceFile): readonly Damage[] => {
     if (isQml && place.isImport) {
       const again = `${from.replace(/\s*;?\s*$|\s+as\s.*$/, "")} as WikiCheckAgain`;
 
-      return /^\s*import\b/.test(from) ? [{ ...place, from: from.trim(), to: `also ${again.trim()}`, text: lines.toSpliced(index, 0, again).join("\n") }] : [];
+      return /^\s*import\b/.test(from) ? [{ ...place, from: from.trim(), to: `also ${again.trim()}`, getText: () => lines.toSpliced(index, 0, again).join("\n") }] : [];
     }
 
-    return [{ ...place, from: from.trim(), to: "no line", text: lines.toSpliced(index, 1).join("\n") }];
+    return [{ ...place, from: from.trim(), to: "no line", getText: () => lines.toSpliced(index, 1).join("\n") }];
   });
 
   return [...words, ...removed];
 };
+
+/** One of `count` parts that together make every change once. */
+export type Share = { readonly index: number; readonly count: number };
+
+const ALL: Share = { index: 0, count: 1 };
+
+const take = <T>(items: readonly T[], { index, count }: Share) => items.filter((_, place) => place % count === index);
 
 /** Keeps the eval short in a large project, and always takes the same places. */
 const sample = <T>(items: readonly T[], most: number) => (items.length <= most ? items : Array.from({ length: most }, (_, index) => items[Math.floor((index * items.length) / most)] as T));
@@ -169,7 +176,7 @@ const isJson = (text: string) => {
 };
 
 /** Changes the real code, and asks the same question as `check` after each change: what must someone read again? */
-export const evaluateCode = ({ project, code, api, ties }: Loaded): CodeResult => {
+export const evaluateCode = ({ project, code, api, ties }: Loaded, share = ALL): CodeResult => {
   const accepted = createEntries(project, code, ties);
   const isIgnored = (path: string) => path !== CONFIG_FILE && project.config.ignore?.some((pattern) => matchPath(path, pattern)) === true;
   const own = code.filter(({ path, rest }) => rest !== null && !isIgnored(path));
@@ -208,21 +215,21 @@ export const evaluateCode = ({ project, code, api, ties }: Loaded): CodeResult =
 
   const damages = own.filter(({ isOpaque }) => !isOpaque).map(({ path }) => damageCode(findText(path)));
   const total = damages.reduce((sum, { length }) => sum + length, 0);
-  const chosen = damages.flatMap((places) => sample(places, Math.max(LEAST_IN_FILE, Math.round((MOST_CHANGES * places.length) / total))));
+  const chosen = take(damages.flatMap((places) => sample(places, Math.max(LEAST_IN_FILE, Math.round((MOST_CHANGES * places.length) / total)))), share);
   const results = { code: { made: 0, unnoticed: [] as string[] }, settings: { made: 0, unnoticed: [] as string[] } };
   const counts: number[] = [];
   let broken = 0;
   let ignored = 0;
   let elsewhere = 0;
 
-  for (const [index, after] of readCode(chosen.map(({ path, text }) => ({ path, text }))).entries()) {
-    const { path, line, from, to, isImport, text } = chosen[index] as Damage;
+  for (const [index, after] of readCode(chosen.map(({ path, getText }) => ({ path, text: getText() }))).entries()) {
+    const { path, line, from, to, isImport, getText } = chosen[index] as Damage;
     const before = code.find((file) => file.path === path) as CodeFile;
     const { symbols } = before;
     const isCode = symbols.some((symbol) => symbol.isCode);
     const result = isCode ? results.code : results.settings;
 
-    if (!isValid(after, text)) {
+    if (!isValid(after, getText())) {
       broken++;
       continue;
     }
@@ -245,7 +252,7 @@ export const evaluateCode = ({ project, code, api, ties }: Loaded): CodeResult =
     else if (!isRight) result.unnoticed.push(`${path}:${line} ${from} → ${to} (it counts as a change of ${[...ids].join(", ")})`);
   }
 
-  const opaque = own.filter(({ isOpaque }) => isOpaque).map(({ path }) => findText(path));
+  const opaque = take(own.filter(({ isOpaque }) => isOpaque).map(({ path }) => findText(path)), share);
   const added = readCode(opaque.map(({ path, text }) => ({ path, text: `${text}x` })));
 
   return { ...results, whole: { made: opaque.length, unnoticed: added.filter((after) => decide(after).changes.length === 0).map(({ path }) => path) }, counts, broken, ignored, isEmpty: elsewhere + opaque.length === 0 };
@@ -345,7 +352,7 @@ const listWrongCalls = ({ examples }: Section, commands: readonly string[]): rea
   );
 
 /** Makes mistakes in the parts of the pages that the code decides, and expects that `check` has a problem with each one that nobody can accept. */
-export const evaluatePages = (loaded: Loaded): Result => {
+export const evaluatePages = (loaded: Loaded, share = ALL): Result => {
   const { project, code, api } = loaded;
   const external = Object.values(project.config.external ?? {}).flat();
   const unused = findUnused(project);
@@ -362,7 +369,7 @@ export const evaluatePages = (loaded: Loaded): Result => {
       }),
     ),
   ]);
-  const chosen = sample(mistakes, MOST_MISTAKES);
+  const chosen = take(sample(mistakes, MOST_MISTAKES), share);
   const unnoticed = chosen.filter(({ page, key, at, from, to }) => {
     const text = page.parts.join("");
     const wrong = readPage(page.name, `${text.slice(0, at)}${to}${text.slice(at + from.length)}`, page.file);
