@@ -232,9 +232,9 @@ export const checkVersions = ({ repository, pages, files }: Project): readonly s
 /** Files that GitHub or a tool for writing code reads under these names. */
 const OTHER_DOCUMENTS = /^\.github\/|(?:^|\/)(?:README|CHANGELOG|CONTRIBUTING|CODE_OF_CONDUCT|SECURITY|SUPPORT|GOVERNANCE|LICENSE|NOTICE|AGENTS|CLAUDE)\.\w+$/i;
 
-/** A page outside the wiki has nobody who compares it with the code. */
-export const checkFiles = ({ paths, config }: Project): readonly string[] =>
-  [...paths].filter((path) => (/\.md$/i.test(path) || FOREIGN_PAGES.test(path)) && !OTHER_DOCUMENTS.test(path) && !config.ignore?.some((pattern) => matchPath(path, pattern))).map((path) => `${path} belongs in the wiki, because nothing compares it with the code here`);
+/** A page outside the folder of the pages has nobody who compares it with the code. */
+export const checkFiles = ({ files, config }: Project): readonly string[] =>
+  files.map(({ path }) => path).filter((path) => (/\.md$/i.test(path) || FOREIGN_PAGES.test(path)) && !OTHER_DOCUMENTS.test(path) && !config.ignore?.some((pattern) => matchPath(path, pattern))).map((path) => `${path} belongs in the wiki, because nothing compares it with the code here`);
 
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 

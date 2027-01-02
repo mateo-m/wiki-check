@@ -47,7 +47,7 @@ export const createClock = (clock: Clock) => clock.name.slice(0, LIMIT);
 
 See [the hand](https://github.com/someone/clock/wiki/Types#hand) and [the code](https://github.com/someone/clock/blob/main/src/index.ts).
 `,
-  ".wiki/Home.md": `<!-- code: package.json, qml/qmldir -->
+  "wiki/Home.md": `<!-- code: package.json, qml/qmldir -->
 
 [Types](Types) and [the hand](Types#hand)
 
@@ -57,8 +57,8 @@ See [the hand](https://github.com/someone/clock/wiki/Types#hand) and [the code](
 
 Free for everyone.
 `,
-  ".wiki/_Sidebar.md": "[Home](Home)\n",
-  ".wiki/Library.md": `## createClock
+  "wiki/_Sidebar.md": "[Home](Home)\n",
+  "wiki/Library.md": `## createClock
 
 <!-- api: createClock -->
 \`\`\`ts generated
@@ -92,7 +92,7 @@ bunx clock make \\
 bun run wind
 \`\`\`
 `,
-  ".wiki/Types.md": `## Hand
+  "wiki/Types.md": `## Hand
 
 <!-- api: Hand -->
 | Name | Type | Default | Meaning |
@@ -148,21 +148,14 @@ export const change = (path: FileName, find: string, replace: string) => {
   write(path, text.replace(find, () => replace));
 };
 
-export const read = () => load(root, join(root, ".wiki"));
+export const read = () => load(root, join(root, "wiki"));
 export const checkExamplesOf = ({ project, api }: ReturnType<typeof read>) => checkExamples(project, api);
 export const listKeys = () => listPending(read()).map(({ key }) => key);
 
-export const commitWiki = (folder = root) => {
-  const wiki = join(folder, ".wiki");
-
-  runGit(wiki, "add", "--all");
-  runGit(wiki, "-c", "user.name=t", "-c", "user.email=t@example.org", "commit", "-qm", "Change", "--allow-empty");
-};
-
 export const acceptAll = (folder = root) => {
-  const { project, code, ties } = load(folder, join(folder, ".wiki"));
+  const { project, code, ties } = load(folder, join(folder, "wiki"));
 
-  writeLock(folder, { wiki: runGit(project.wikiFolder, "rev-parse", "HEAD"), ...createEntries(project, code, ties) });
+  writeLock(folder, createEntries(project, code, ties));
 };
 
 export const run = (...args: string[]) => runWith({}, ...args);
@@ -179,12 +172,8 @@ export const useProject = () => {
   setDefaultTimeout(30_000);
 
   beforeAll(() => {
-    for (const [path, text] of Object.entries({ ...FILES, ".gitignore": ".wiki/\n" })) write(path, text, template);
+    for (const [path, text] of Object.entries(FILES)) write(path, text, template);
     runGit(template, "init", "-q", "--template=");
-    runGit(join(template, ".wiki"), "init", "-q", "--template=");
-    // The commits of a test must not wait for the signing key of the person who runs it.
-    runGit(join(template, ".wiki"), "config", "commit.gpgsign", "false");
-    commitWiki(template);
     acceptAll(template);
   });
 

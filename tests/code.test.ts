@@ -68,9 +68,9 @@ describe("a part that no section is about", () => {
 
   test("a function in a file that two sections describe", () => {
     change("src/index.ts", "export const createClock", "export const files = () => 1;\nfunction unmentioned() { return 9; }\nexport const createClock");
-    change(".wiki/Types.md", "## Time", "## Files\n\n<!-- api: files -->\n```ts generated\nfiles(): number\n```\n\n## Time");
+    change("wiki/Types.md", "## Time", "## Files\n\n<!-- api: files -->\n```ts generated\nfiles(): number\n```\n\n## Time");
     expect(listProblems(read()).join("\n")).toContain("No section is about unmentioned in src/index.ts. Add <!-- also code: src/index.ts#unmentioned -->");
-    change(".wiki/Types.md", "## Files", "## Files\n\n<!-- also code: src/index.ts#unmentioned -->");
+    change("wiki/Types.md", "## Files", "## Files\n\n<!-- also code: src/index.ts#unmentioned -->");
     expect(listProblems(read())).toEqual([]);
   });
 
@@ -83,7 +83,7 @@ describe("a part that no section is about", () => {
 
 test("the section after a change names the line of a setting", () => {
   write("settings.yml", "server:\n  host: a\n  port: 1\n");
-  change(".wiki/Home.md", "package.json, ", "package.json, settings.yml, ");
+  change("wiki/Home.md", "package.json, ", "package.json, settings.yml, ");
   acceptAll();
   write("settings.yml", "server:\n  host: a\n  port: 2\n");
   expect(run("check").output).toContain("server.port changed (settings.yml:3)");
@@ -91,7 +91,7 @@ test("the section after a change names the line of a setting", () => {
 
 test("a section with only a number of the code does not take that code from the section that uses it", () => {
   change("src/limit.ts", "24", "2400");
-  change(".wiki/Types.md", "Reads the time. |", "Reads the time. |\n\nIt fits 2400 letters.");
+  change("wiki/Types.md", "Reads the time. |", "Reads the time. |\n\nIt fits 2400 letters.");
   acceptAll();
   change("src/limit.ts", "2400", "2500");
   expect(listKeys()).toEqual(["Library#createclock", "Types#time"]);
@@ -99,7 +99,7 @@ test("a section with only a number of the code does not take that code from the 
 
 test("an import names one file, and not each one with the same name", () => {
   write("src/more/limit.ts", "export const LIMIT = 3;\n");
-  change(".wiki/Home.md", "package.json, ", "package.json, src/more/limit.ts, ");
+  change("wiki/Home.md", "package.json, ", "package.json, src/more/limit.ts, ");
   acceptAll();
   write("src/more/limit.ts", "export const LIMIT = 4;\n");
   expect(listKeys()).toEqual(["Home"]);
@@ -108,7 +108,7 @@ test("an import names one file, and not each one with the same name", () => {
 test("an alias has the type and the default of its target", () => {
   change("qml/Hand.qml", "    Item { property int inside: 6 }", "    property alias depth: core.inside\n    Item { id: core; property int inside: 6 }");
   run("write");
-  expect(readText(".wiki/Types.md")).toContain("| `depth` | `int` | `6` |");
+  expect(readText("wiki/Types.md")).toContain("| `depth` | `int` | `6` |");
 });
 
 describe("a name that the code only uses", () => {
@@ -118,14 +118,14 @@ describe("a name that the code only uses", () => {
     ["a word that only this place has is about each section with it", "maximumLineCount: 30", ["Types#hand", "Types#time"]],
   ])("%s", (_name, line, keys) => {
     change("qml/Hand.qml", "signal stopped()", `signal stopped()\n    ${line}`);
-    change(".wiki/Types.md", "Reads the time. |", `Reads the time. |\n\nYour page needs its own \`${line.split(":")[0]}\`.`);
+    change("wiki/Types.md", "Reads the time. |", `Reads the time. |\n\nYour page needs its own \`${line.split(":")[0]}\`.`);
     acceptAll();
     change("qml/Hand.qml", "30", "31");
     expect(listKeys()).toEqual([...keys]);
   });
 
   test("a path that the project does not have is not about a file with the same name", () => {
-    change(".wiki/Types.md", "Reads the time. |", "Reads the time. |\n\nYour module has `build/imports/Dial/qmldir`.");
+    change("wiki/Types.md", "Reads the time. |", "Reads the time. |\n\nYour module has `build/imports/Dial/qmldir`.");
     acceptAll();
     change("qml/qmldir", "1.0", "1.1");
     expect(listKeys()).toEqual(["Home"]);
@@ -135,7 +135,7 @@ describe("a name that the code only uses", () => {
 describe("a rule that the page says with other words than the code", () => {
   test("the title of a section is a name of the code", () => {
     write("src/channel.ts", "const SHORT = 1;\nconst CHANNEL = /^[a-z]+$/;\nexport const isChannel = (text: string) => CHANNEL.test(text);\n");
-    change(".wiki/Home.md", "## Licence", "## The channel\n\n<!-- also code: src/channel.ts#SHORT -->\n\nIt has only small letters.\n\n## Licence");
+    change("wiki/Home.md", "## Licence", "## The channel\n\n<!-- also code: src/channel.ts#SHORT -->\n\nIt has only small letters.\n\n## Licence");
     expect(listProblems(read())).toEqual([]);
     acceptAll();
     change("src/channel.ts" as FileName, "[a-z]", "[a-z0-9]");
@@ -145,7 +145,7 @@ describe("a rule that the page says with other words than the code", () => {
   test("a full version in a text is the one of the setting, also in a part that wiki.json leaves out", () => {
     change("package.json", '"exports"', '"devDependencies":{"@clock/core":"5.101.2"},"exports"');
     change("wiki.json", '"tests"', '"tests","package.json#devDependencies"');
-    change(".wiki/Types.md", "## Time", "## Time\n\nIt has the core of version 5.101.2.");
+    change("wiki/Types.md", "## Time", "## Time\n\nIt has the core of version 5.101.2.");
     acceptAll();
     change("package.json", "5.101.2", "5.102.0");
     expect(listKeys()).toEqual(["Types#time"]);
@@ -160,38 +160,38 @@ describe("code that one section has only through a whole file or a title", () =>
   };
 
   test("also belongs to the section that names the code in front of it", () => {
-    change(".wiki/Home.md", "package.json, qml/qmldir", "package.json, qml/qmldir, src/limit.ts");
+    change("wiki/Home.md", "package.json, qml/qmldir", "package.json, qml/qmldir, src/limit.ts");
     expect(listAbout("src/limit.ts#LIMIT")).toEqual(["Home", "Library#createclock"]);
   });
 
   test("keeps that section when a title has the same word by chance", () => {
-    change(".wiki/Home.md", "## Licence\n\n<!-- code: none -->", "## Limit");
+    change("wiki/Home.md", "## Licence\n\n<!-- code: none -->", "## Limit");
     expect(listAbout("src/limit.ts#LIMIT")).toEqual(["Home#limit", "Library#createclock"]);
   });
 
   test("brings nothing else with it", () => {
     change("src/limit.ts", "24", "HOURS");
     write("src/limit.ts", `${readText("src/limit.ts")}const HOURS = 24;\n`);
-    change(".wiki/Home.md", "package.json, qml/qmldir", "package.json, qml/qmldir, src/limit.ts");
+    change("wiki/Home.md", "package.json, qml/qmldir", "package.json, qml/qmldir, src/limit.ts");
     expect(listAbout("src/limit.ts#HOURS")).toEqual(["Home"]);
   });
 
   test("does not go to a section only because it is in the same file", () => {
     expect(listAbout("qml/Hand.qml#Item.inside")).toEqual(["Types#hand"]);
-    change(".wiki/Home.md", "package.json, qml/qmldir", "package.json, qml/qmldir, qml/Hand.qml");
+    change("wiki/Home.md", "package.json, qml/qmldir", "package.json, qml/qmldir, qml/Hand.qml");
     expect(listAbout("qml/Hand.qml#Item.inside")).toEqual(["Home"]);
   });
 
   test("belongs only to a section that names it", () => {
-    change(".wiki/Home.md", "package.json, qml/qmldir", "package.json, qml/qmldir, src/limit.ts#LIMIT");
+    change("wiki/Home.md", "package.json, qml/qmldir", "package.json, qml/qmldir, src/limit.ts#LIMIT");
     expect(listAbout("src/limit.ts#LIMIT")).toEqual(["Home"]);
   });
 });
 
 test("a version in the text counts next to a marker too", () => {
   write(".github/workflows/ci.yml", "jobs:\n  check:\n    steps:\n      - uses: a/b@v1\n        with:\n          bun-version: 1.4.5\n");
-  change(".wiki/Home.md", "package.json, qml/qmldir", "package.json, qml/qmldir, .github/workflows/ci.yml");
-  change(".wiki/Types.md", "## Time", "## Tests\n\n<!-- code: qml/Hand.qml#length -->\n\nThe tests run on Bun 1.4.5.\n\n## Time");
+  change("wiki/Home.md", "package.json, qml/qmldir", "package.json, qml/qmldir, .github/workflows/ci.yml");
+  change("wiki/Types.md", "## Time", "## Tests\n\n<!-- code: qml/Hand.qml#length -->\n\nThe tests run on Bun 1.4.5.\n\n## Time");
   acceptAll();
   write(".github/workflows/ci.yml", readText(".github/workflows/ci.yml").replace("1.4.5", "1.4.6"));
   expect(listKeys()).toEqual(["Home", "Types#tests"]);
