@@ -73,7 +73,7 @@ The eval tests most of this on your own project. It can only make the kinds of m
 For this project, it prints lines such as:
 
 ```text
-Code: 573 of 573 changes noticed. A change sends you to 3 of 32 sections in the middle case, and to 9 at most. 1 change named only the file.
+Code: 571 of 571 changes noticed. A change sends you to 3 of 32 sections in the middle case, and to 9 at most. 1 change named only the file.
 Settings: 24 of 24 changes noticed.
 Files that count only as a whole: 1 of 1 changes noticed.
 Pages: 257 of 257 mistakes in tables, signatures, names, links and commands noticed.

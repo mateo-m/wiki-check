@@ -222,7 +222,7 @@
     "src/compare.ts#OTHER_DOCUMENTS": "ef915d1711a4",
     "src/compare.ts#Update": "01102a8e442f",
     "src/compare.ts#checkFiles": "1ac9036ccc9a",
-    "src/compare.ts#checkLinks": "0bccd2cc81a4",
+    "src/compare.ts#checkLinks": "56c6a28b39ad",
     "src/compare.ts#checkVersions": "382638f917ad",
     "src/compare.ts#cleanPath": "657f8d237f04",
     "src/compare.ts#createCell": "9443fcf62bc6",
@@ -622,7 +622,7 @@
    "code": {}
   },
   "How-it-works#the-eval": {
-   "text": "8e8b763052ba",
+   "text": "797b1d1e0a01",
    "code": {
     "src/config.ts#Checks": "baab66d5b366",
     "src/config.ts#SOURCES": "2a20fc0534d6",
@@ -717,7 +717,7 @@
     "src/compare.ts#OTHER_DOCUMENTS": "ef915d1711a4",
     "src/compare.ts#Update": "01102a8e442f",
     "src/compare.ts#checkFiles": "1ac9036ccc9a",
-    "src/compare.ts#checkLinks": "0bccd2cc81a4",
+    "src/compare.ts#checkLinks": "56c6a28b39ad",
     "src/compare.ts#checkVersions": "382638f917ad",
     "src/compare.ts#cleanPath": "657f8d237f04",
     "src/compare.ts#createCell": "9443fcf62bc6",
@@ -1326,7 +1326,7 @@
     "src/compare.ts#OTHER_DOCUMENTS": "ef915d1711a4",
     "src/compare.ts#Update": "01102a8e442f",
     "src/compare.ts#checkFiles": "1ac9036ccc9a",
-    "src/compare.ts#checkLinks": "0bccd2cc81a4",
+    "src/compare.ts#checkLinks": "56c6a28b39ad",
     "src/compare.ts#checkVersions": "382638f917ad",
     "src/compare.ts#cleanPath": "657f8d237f04",
     "src/compare.ts#createCell": "9443fcf62bc6",

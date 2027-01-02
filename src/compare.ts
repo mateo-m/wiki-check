@@ -317,7 +317,7 @@ export const readRepositoryLink = ({ repository }: Project, link: string, isRead
 /** An address of another website can only be tried, and that is no work for this check. */
 export const isOwnLink = ({ repository }: Project, link: string) => (readFileLink(repository, link) ?? readWikiLink(repository, link)) !== null;
 
-export const checkLinks = ({ root, wikiFolder, wikiStart, repository, pages, wikiFiles, paths }: Project): readonly string[] => {
+export const checkLinks = ({ root, wikiFolder, wikiStart, repository, pages, wikiFiles, paths, files }: Project): readonly string[] => {
   const folders = new Set([...paths].flatMap((path) => path.split("/").slice(0, -1).map((_, index, parts) => parts.slice(0, index + 1).join("/"))));
 
   const findAnchorProblem = (page: Page, anchor: string | undefined) => (anchor === undefined || anchor === "" || page.anchors.has(decodeLink(anchor)) ? null : "no such section");
@@ -332,7 +332,7 @@ export const checkLinks = ({ root, wikiFolder, wikiStart, repository, pages, wik
     const lines = readLines(anchor);
 
     if (lines) {
-      const length = paths.has(path) ? readText(file).trimEnd().split("\n").length : 0;
+      const length = paths.has(path) ? (files.find((other) => other.path === path)?.text ?? readText(file)).trimEnd().split("\n").length : 0;
 
       return lines[0] < 1 || lines[1] > length ? `the file ends at line ${length}` : null;
     }
